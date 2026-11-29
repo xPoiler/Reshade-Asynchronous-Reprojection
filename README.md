@@ -18,7 +18,7 @@ camera is *now*. It runs as a ReShade add-on and reads what it needs from the ga
 in games without one, from ReShade and the picture itself:
 
 * **DLSS**: camera, depth and HUD data from the game's NVIDIA Streamline integration, or depth and
-  motion vectors from DLSS called directly, without Streamline (DirectX 12 and Vulkan games).
+  motion vectors from DLSS called directly, without Streamline (DirectX 12, DirectX 11 and Vulkan games).
 * **AMD FSR 3** (3.0 and 3.1): depth and motion vectors from FSR. FSR 4 uses the same interface as
   FSR 3.1 and should work too. **FSR 2** should work in games that ship it as a DLL (untested).
 * **No DLSS or FSR** (DirectX 12, DirectX 11 and Vulkan): the depth from ReShade's depth buffer, which
@@ -28,7 +28,8 @@ in games without one, from ReShade and the picture itself:
   they are switched on again. In a game without a usable depth buffer, camera turns are still
   reprojected (walking and strafing move at the game's frame rate).
 
-**HDR works with it** (HDR10 and scRGB), also when HDR is switched on or off in the game's menus.
+**HDR works with it** (HDR10 and scRGB), also when HDR is switched on or off in the game's menus, and
+together with the game's frame generation.
 
 **Frame generation works with it**: with the game's DLSS Frame Generation or FSR 3.1 frame generation on,
 FrameWarp shows the generated images too, each moved to where the camera is now, so moving things get
@@ -56,8 +57,8 @@ game, with its own warp engine (or, optionally, NVIDIA's Latewarp).
 | Game | Notes |
 |---|---|
 | *Clair Obscur: Expedition 33* (Steam, DLSS) | Add the launch options `-slforcetagging -slviewextension` (see Install). The game provides HUD layers, so the HUD stays still; FrameWarp also holds the character while the camera turns around it. |
-| *Resident Evil Requiem* (Steam, DLSS or FSR) | **Requires [REFramework](https://github.com/praydog/REFramework)**: without it the game's DRM crashes with ReShade. FrameWarp takes the HUD from the game's own HUD layer, which it finds by itself, and checks it (frames where the game hides its HUD show none). With FSR, turn the camera for a second or two after loading while FrameWarp checks the field of view. DLSS Frame Generation (2x to 4x) and FSR 3.1 frame generation work with FrameWarp; with FSR frame generation the game hands over a HUD-less picture and the HUD is found exactly from it. |
-| *Cyberpunk 2077* (Steam, DLSS, FSR 3, XeSS or none) | No launch options needed. FrameWarp takes the HUD from the game's own HUD layer, which it finds by itself. V's weapon is held, and a car's interior stays put while you steer and follows when you look around. DLSS Frame Generation and FSR 3 frame generation work with FrameWarp; with frame generation on, the game provides a HUD-less picture and FrameWarp finds the HUD exactly from it. With XeSS or no upscaler (the game's FSR 2.1 is built into the game and works the same way), FrameWarp finds the game's own camera and motion vectors by itself. |
+| *Resident Evil Requiem* (Steam, DLSS or FSR) | **Requires [REFramework](https://github.com/praydog/REFramework)**: without it the game's DRM crashes with ReShade. FrameWarp takes the HUD from the game's own HUD layer, which it finds by itself, and checks it (frames where the game hides its HUD show none). With FSR, turn the camera for a second or two after loading while FrameWarp checks the field of view. DLSS Frame Generation (2x to 4x) and FSR 3.1 frame generation work with FrameWarp; with FSR frame generation the game hands over a HUD-less picture and the HUD is found exactly from it. DLSS Frame Generation works in HDR too: the HUD is then taken from the game's HUD-less picture and its finished frame, at the game's own brightness. |
+| *Cyberpunk 2077* (Steam, DLSS, FSR 3, XeSS or none) | No launch options needed. FrameWarp takes the HUD from the game's own HUD layer, which it finds by itself. V's weapon is held, and a car's interior stays put while you steer and follows when you look around. DLSS Frame Generation and FSR 3 frame generation work with FrameWarp; with frame generation on, the game provides a HUD-less picture and FrameWarp finds the HUD exactly from it, in HDR too. Frame generation and HDR can be switched off in the middle of a session: the HUD stays held. With XeSS or no upscaler (the game's FSR 2.1 is built into the game and works the same way), FrameWarp finds the game's own camera and motion vectors by itself. |
 | *DOOM Eternal* (Steam, Vulkan, DLSS or none) | Install ReShade for Vulkan (see Install). The game calls DLSS without Streamline and gives it no camera: FrameWarp finds the game's own camera (turn the camera for a few seconds after loading). FrameWarp takes the HUD from the step where the game blends it on, and holds the weapon itself. If the ReShade menu hides behind the game, turn off *Present From Compute* in the game's advanced video settings. |
 | *Armored Core VI: Fires of Rubicon* (Steam, DirectX 12, no DLSS or FSR) | FrameWarp finds the depth buffer and the game's own camera and motion vectors by itself. The HUD is taken from the game's own HUD layer with its colour, so its ring and crosshair stay put while the scenery under them moves. |
 | *Enshrouded* (Steam, Vulkan, DLSS, FSR 3 or none) | Install ReShade for Vulkan (see Install). The game gives DLSS no camera: FrameWarp finds the game's own camera (turn the camera for a few seconds after loading). With the game's FSR 3 (built into the game) or no upscaler, FrameWarp takes the depth from ReShade and works out the motion from the picture. The HUD is found from the HUD-less picture the game provides with DLSS. |
@@ -73,14 +74,17 @@ game, with its own warp engine (or, optionally, NVIDIA's Latewarp).
 | *Hi-Fi Rush* (Steam, DirectX 12) | FrameWarp works out the motion from the picture and takes the HUD from a copy of the picture made just before the game draws it onto the screen. |
 | *Assassin's Creed Black Flag Resynced* (upscaler off) | The same as above, in DirectX 12. |
 | *Metro 2033 Redux* (Steam, DirectX 11, no DLSS or FSR) | The game only runs in exclusive fullscreen: tick **Force a borderless window** in the XPAR panel and restart the game. FrameWarp finds the depth buffer and works out the motion from the picture. The whole HUD (ammo panel, subtitles) is learned and kept still. |
+| *Baldur's Gate 3* (Steam, DirectX 11, DLSS) | FrameWarp takes the depth and motion vectors from the game's DLSS (DirectX 11 since 2.5) and the HUD from the game's own HUD layer. |
+| *Earth Defense Force 6* (DirectX 11, no DLSS or FSR) | FrameWarp takes the depth from ReShade and works out the motion from the picture; the HUD is learned from where the game draws it. With a controller, turns are evenly paced although the game simulates in fixed steps. |
 | *Cyber Hook* (Steam, DirectX 11, no DLSS or FSR) | The game has no usable depth buffer: FrameWarp reprojects camera turns only (walking and strafing move at the game's frame rate). |
 
 Other games may work but are untested.
 
 ## Requirements
 
-* A DirectX 12 game with **DLSS or FSR** (see above) turned on, a Vulkan game with **DLSS** (tested with
-  DOOM Eternal and Enshrouded), or a DirectX 12, DirectX 11 or Vulkan game **without** them. Without DLSS
+* A DirectX 12 game with **DLSS or FSR** (see above) turned on, a DirectX 11 game with **DLSS** (tested with
+  Baldur's Gate 3), a Vulkan game with **DLSS** (tested with DOOM Eternal and Enshrouded), or a DirectX 12,
+  DirectX 11 or Vulkan game **without** them. Without DLSS
   or FSR, ReShade has to be able to see the game's depth buffer, as for any depth effect (online games
   often block it). DirectX 11 games need Windows 10 version 1703 or later.
 * About 1 GB of free video memory at 4K for the presenter, a little more with frame generation. The XPAR
@@ -165,6 +169,7 @@ to defaults** at the top of the panel does the same at any time.
 | **XPAR Frame Generation** | On by default, remembered per game, XPAR engine. Characters, the weapon and anything else moving on its own are shown at every refresh where they are at that moment: the game's last two frames blended along each thing's own motion, what a mover uncovers taken from the frame before. Needs the game's motion vectors. Greyed out while the game's own frame generation runs, whose images show moving things already. |
 | **ReShade effects on XPAR's picture** | On by default, remembered per game; takes effect when the presenter starts. FrameWarp draws the game's ReShade preset on its own picture every refresh and switches the game's effects off meanwhile, so they are never drawn twice; edits in the ReShade menu carry over at once. Costs the preset's GPU time once a refresh instead of once a game frame (shown in the panel). Depth-based effects get no depth on FrameWarp's picture. |
 | **Uncovered screen edges** | XPAR engine, remembered per game. What a fast turn uncovers past the edge of the game's frame, where background memory has nothing. **Dithered** (default): the game's frame as it is there, mixed into the warped picture in a fine pattern near the edge - noisy, not smeared. **Soft**: a blur of the scenery along the edge, wider further out. **Extended edge pixels**: the edge repeated (sharper close to it, streaks further out). |
+| **Take the HUD from** | **Automatic** (default): the game's own HUD layer or HUD-less picture where there is one, else the learned HUD point, else the HUD is detected. Or one of them only: **the game's own HUD layer**, **the learned HUD point**, or **detected** (then *Find the HUD* shows under it) - for a game where the wrong one is taken. |
 | **Controller right stick drives rotation** | On by default, remembered per game. The right stick of a controller (XInput: Xbox pads, or others through Steam Input) moves the reprojected camera between the game's frames, as the mouse does; how fast the stick turns the camera and the game's response curve are learned from the game's own camera (shown under the camera model). |
 | **Force a borderless window** | Off by default, remembered per game, applies when the game is restarted. For games that only run in exclusive fullscreen, where nothing can be shown over the game: the game stays in a window that covers the screen and is told it is fullscreen. |
 | **Show the mask** | Shows the pixels the active warp holds still. With the default continuous warp, characters and weapons follow the displacement field, so the held-pixel view mainly shows the HUD. The view differs with other warp paths. |
@@ -183,7 +188,7 @@ game's `ReShade.ini`:
 | **Automatic present lead** | On by default. FrameWarp measures how early it must render to reach each refresh and adjusts the lead. Untick it to set **Present lead (ms)** manually. With the XPAR engine and a lead above zero, new frames are processed on a separate GPU queue; intake work is scheduled between refresh warps where possible. Both queues still share the GPU, so heavy work can delay a refresh. |
 | **Keep HUD still** | Warps the scene but not the HUD, using the HUD layers the game provides (Expedition 33). |
 | **Keep still** | Selects the HUD and character/weapon handling: **HUD + character/weapon** (default), **HUD only**, **Character/weapon only** or **Off**. HUD layers are used where available; otherwise the HUD is detected. Character/weapon motion comes from game vectors or picture-derived estimates. With the default continuous warp, these regions guide the displacement field rather than all being held at a fixed screen position. |
-| **Character/weapon by how much it follows the turn** | On by default, remembered per game. Learns how much each part of the picture follows the camera's turn and movement, so scenery, a character and a vehicle interior can move differently. The default continuous warp smooths the displacement around them to reduce tears, at the cost of stretching nearby scenery. *Hold the whole character* and *Stretch around character/weapon* apply when this option is off. The near-camera and turn rules still contribute to character classification. |
+| **Character/weapon by how much it follows the turn** | On by default, remembered per game. Learns how much each part of the picture follows the camera's turn and movement, so scenery, a character and a vehicle interior can move differently. The default continuous warp moves the scenery beside them by its own motion and fills the gap that leaves from what is behind (background memory, else the far surface's edge), so nearby scenery is not stretched. *Hold the whole character* and *Stretch around character/weapon* apply when this option is off. The near-camera and turn rules still contribute to character classification. |
 | **...measured against the turn from your input** | On by default, remembered per game. A turn from your mouse or stick and a turn the camera makes by itself (a car's steering) are learned separately, and the warp applies each to its own part of the predicted turn: a car's interior stays put while you steer and follows when you look around. |
 | **Keep near-camera motion still** | On by default, remembered per game. Helps classify nearby things moving against the camera, such as an animated weapon or hands. The active warp uses that classification for character/weapon handling. Try disabling it if nearby scenery is incorrectly treated as attached to the camera. |
 | **Keep still what the camera turns around (third-person)** | On by default, remembered per game. Part of character/weapon classification: identifies things that move much less on screen than the camera turn would move scenery. With follow share on, this still helps identify attached regions; it does not enable the separate measured-orbit camera model. |
@@ -198,6 +203,8 @@ game's `ReShade.ini`:
 | **Fill behind the HUD from the upscaler output** | On by default, remembered per game; XPAR engine, with the HUD found from the upscaler output. When the camera turns, the scenery the HUD covered is taken from the upscaler's output (colour-matched to the game's picture) instead of being smeared from the surroundings, so the HUD leaves no trail. Effects the game adds after upscaling, such as bloom or film grain, may be missing in those spots. |
 | **Warp engine** | **XPAR** (default): FrameWarp's own engine, any GPU. **NVIDIA Latewarp**: selectable when `nvngx_latewarp.dll` is installed and the GPU is NVIDIA's. |
 | **Forward-splat warp** | Off by default, remembered per game, XPAR engine. Off: searches from each output pixel for its source using the active warp field. On: rendered pixels claim output locations, with the nearer surface winning. Both paths support the continuous warp; switching splat off does not switch back to the old character-holding method. |
+| **Even pacing (controller)** | On by default, remembered per game. While the right stick turns the camera, the turn shown between game frames follows the stick, fitted to the game's own camera, so games that simulate in fixed steps don't stutter while turning. The mouse is shown as before. |
+| **Whole pixels (XPAR engine)** | On by default, remembered per game. Each refresh takes the nearest of the game's own pixels, so it is as sharp as the game's frame; things sit up to half a pixel from their exact place. Off blends neighbouring pixels, which softens detail by how far between pixels the warp lands. |
 | **Presenter GPU priority** | Keep **Realtime**. Lower priorities cannot hold the refresh rate while the game loads the GPU. |
 
 The remaining options (extrapolation, manual mouse gain, debug strip, Streamline diagnostics) are for
@@ -252,7 +259,10 @@ game's graphics settings, or switch to DLSS or FSR 3.1 frame generation; FrameWa
 If the XPAR panel warns that video memory is nearly full, the game and FrameWarp don't both fit and both
 stutter: lower the game's texture quality or resolution, or turn off frame generation. scRGB HDR doubles the
 memory FrameWarp needs for the game's picture (choose HDR10/PQ if the game offers both), and with HDR on in
-Windows the desktop itself takes more video memory on the graphics card that drives the screen.
+Windows the desktop itself takes more video memory on the graphics card that drives the screen. When video
+memory runs out, FrameWarp first lets go of the sight reticle layers and the background memory, then pauses
+(the panel says so), and comes back by itself once there is room; to try again at once, after lowering a
+setting for example, turn **Enable reprojection** off and on.
 
 If the output is stuck at a low frame rate on an NVIDIA GPU, check **Background Application Max Frame
 Rate** in the NVIDIA Control Panel (Manage 3D settings). FrameWarp's window is never the focused one, as

@@ -1,5 +1,111 @@
 # Changelog
 
+## 2.5.0
+
+**The continuous warp no longer distorts scenery around moving objects**: the scenery beside the weapon, a character
+or anything nearer moves where its own motion takes it, and the gap left behind is filled steadily from what is
+behind. The HUD now holds with HDR and the game's frame generation together, DLSS works in DirectX 11 games,
+controller turns are evenly paced, and FrameWarp comes back at once after a video-memory pause when reprojection is
+turned off and on. As with every update, the settings remembered per game go back to the defaults (*Record detailed
+diagnostics*, the panel's size and the frame counter's size stay).
+
+### Continuous warp
+
+* **No more stretched scenery beside the weapon, characters or anything nearer.** The warp still decides what holds
+  still and what moves, but the scenery it dragged along beside a nearer thing is now shown where its own motion takes
+  it. The gap that leaves is filled from the background memory where it has the spot, else from the far surface's own
+  edge, kept steady across game frames (up to three) so it does not wobble.
+* A nearer thing's 1-pixel anti-aliased outline stays with it only where it moves differently from what is beside it:
+  the far ground at the horizon no longer drags specks of sky below the line.
+* **Strafing: no dark line beside a near object's edge.** Where a strafe uncovers what is behind a pillar or wall, the
+  strip was filled from the near object's own edge; it now takes the farther surface.
+* XPAR Frame Generation blends in the frame before only near what moves on its own; scenery whose motion vectors differ
+  a little from the camera's is no longer mixed with the frame before.
+
+### HDR and the game's frame generation
+
+* **Cyberpunk 2077 with DLSS Frame Generation and HDR together: the HUD no longer warps with the picture.** With HDR on
+  the game hands Streamline its HUD-less picture in R11G11B10_FLOAT, which FrameWarp refused: no HUD layer, the HUD
+  found by detection and moved with the scenery (frame generation alone or HDR alone were fine). The format is now
+  taken. It holds the frame's own HDR10 values, only rounded coarser, and differences within that rounding count as
+  none, so the HUD layer taken from the pair is the HUD alone.
+* **Resident Evil Requiem with DLSS Frame Generation in HDR: the menu and HUD are no longer far too bright.** The game
+  tags its UI layer in SDR values while it draws the UI at a lower HDR10 level; FrameWarp laid it as stored. An 8-bit UI
+  layer on an HDR picture with a HUD-less picture beside it is now left out, and the HUD taken from the HUD-less picture
+  and the frame instead, in the frame's own encoding.
+* **Cyberpunk 2077: after turning frame generation (and HDR) off in game, the HUD no longer moves with the picture
+  until a restart.** Once frame generation has been on in a session, the game draws its final picture into an
+  intermediate texture and copies that onto the screen, and keeps doing so after frame generation is off. FrameWarp's
+  HUD-layer pattern did not see the end of such a frame; a final picture drawn whole while the HUD layer was drawn now
+  ends the frame too.
+
+### New
+
+* **DLSS in DirectX 11 games gives FrameWarp the game's depth and motion vectors.** FrameWarp took DLSS's inputs only
+  in DirectX 12 and Vulkan games; a DirectX 11 game calling DLSS directly fell back to ReShade's depth and FrameWarp's
+  own motion estimate. DLSS's DirectX 11 calls are now taken as well (Baldur's Gate 3). Streamline's tagged depth and
+  motion vectors are read in DirectX 11 games too (no such game tested yet).
+* **The game's own HUD layer in DirectX 11 games.** A game that clears a screen-sized texture to transparent, draws its
+  HUD into it and has its final draw read it (Baldur's Gate 3) now hands that layer over as the HUD: the whole HUD,
+  exactly, as in DirectX 12 and Vulkan games.
+* **Even pacing (controller)**, on by default. With the right stick turning the camera, the turn shown between game
+  frames followed when each frame arrived, and a game's frames can carry uneven game time while arriving evenly (Earth
+  Defense Force 6 simulates in 60 Hz ticks: at ~47 fps a held stick's turn ran at two speeds in turn). The turn shown
+  now follows the stick, fitted to the game's own camera over its last frames, and is used only where the fit explains
+  the turn; the mouse is shown as before. Shown with `ShowAllSettings=1`.
+* **Whole pixels (XPAR engine)**, on by default. The warped picture takes the nearest of the game's own pixels instead
+  of blending neighbours: a blend softened fine detail by how far between pixels the warp landed, so an object went
+  sharp and soft at random while turning (Dark Souls Remastered). Shown with `ShowAllSettings=1`.
+* **Take the HUD from** in the panel: Automatic (as before), the game's own HUD layer only, the learned HUD point only,
+  or always detected, for a game where the wrong one is taken.
+* **Video memory: turning reprojection off and on tries again at once.** While FrameWarp holds something back for lack
+  of video memory (the sight reticle layers, the background memory, or FrameWarp itself paused), turning *Enable
+  reprojection* off and on brings everything back at once and checks again; with still no room it goes straight back
+  to where it was. It still comes back by itself once there is room. `VramRetryOnToggle=0` under `[FrameWarp]` turns
+  this off.
+* **Auto latency's choices are named by what they trade**: **Balanced mode (clean edges, default)** (was "Lowest
+  latency without edge fill"), **Newest camera input possible (worse artifacts)** (was "Camera as of now
+  (edge-limited)"), whose **No edge limit** is now on by default, and **No latency added or removed by XPAR** (was "XPAR
+  adds no latency"). The saved values stay the same.
+* *Relearn* also shows with HUD learning off while a learned point is saved.
+
+### Fixes
+
+* **Games whose overlays make swap chains of their own get reprojection again.** FrameWarp followed the newest swap
+  chain made in the game; the Epic Online Services overlay makes a hidden 2x2 one right after the game's (Earth Defense
+  Force 6). A swap chain made later now takes over only once it presents.
+* **Streamline games that hand over no camera get reprojection**: the camera is worked out from the motion vectors.
+* **HUD learning works with a multisampled back buffer** (Earth Defense Force 6, 8x MSAA).
+* **A learned HUD point is kept for the next launch**; only *Relearn* deletes it. A point dropped for a moment is set
+  aside for that run only.
+* **HUD detection learns where the HUD is large and the scenery dark** (Baldur's Gate 3, DOOM Eternal's dark scenes).
+* **HUD learning picks, keeps and drops its point more reliably**: a point is picked only once it holds most of the
+  HUD the detection has confirmed, and a title screen, a loading screen, a hidden HUD or a still camera no longer drop it.
+* **Relearn forgets everything learned about the game's HUD**, as on a fresh start.
+* **No shakes after the ReShade menu was open**, and the learned HUD point is no longer dropped by it: nothing is
+  learned from frames with the menu drawn on them.
+* **Motion vectors**: found in DirectX 11 games that clear them before presenting (Earth Defense Force 6); the search
+  tries every candidate again after 3 minutes; a candidate is refused as a frame late only when it reads late twice in
+  a row.
+* **Camera model**: it learns cameras with no smoothing; games that read the mouse well before they set up the frame
+  (DOOM Eternal: the camera followed 7-16% closer in yaw and 25-34% in pitch); and Windows 11's merged mouse messages,
+  each spread over the time since the one before (up to 10% closer).
+* **The manual latency slider shows with Auto latency set to Off.**
+* **A HUD made from a HUD-less picture keeps the frame before's coverage**, not the one two frames back.
+* **Rare timing and resource faults found by two outside code reviews**: a frame shown with another frame's camera for
+  one frame; GPU bindings rewritten while a warp could still read them; the warp's second pass over GPU limits at 4K;
+  textures that could not be made used anyway; objects left on the old device when a game recreates it.
+
+### Performance
+
+* **FrameWarp interrupts the game less often**: a refresh with nothing new to show sends nothing to the GPU, and a game
+  frame's work goes as two pieces instead of three (+1-2 fps in game).
+* **The continuous warp's field is solved only where something is torn** (35-50% less GPU time for the solve), and the
+  blend's halo passes, the no-warp mask and the sight-window search work only where they can change the picture.
+* **A sight-reticle layer no longer sends every refresh to the full warp.**
+* **FrameWarp's own motion estimate** (games without usable motion vectors): its costliest pass 3-4x faster, the same
+  result.
+
 ## 2.4.0
 
 **XPAR Frame Generation**: characters, weapons and everything else that moves on its own are now shown where they are
