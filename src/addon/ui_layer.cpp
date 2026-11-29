@@ -41,6 +41,10 @@ std::unordered_map<std::uint64_t, std::uint8_t> g_blend, g_bound_blend;
 std::unordered_map<std::uint64_t, std::uint64_t> g_bound_ps;
 std::unordered_map<std::uint64_t, fw::fourth::State> g_bb11;
 bool g_bb11_on = true, g_bb11_logged = false, g_third_frame = false;
+// (FinalUnarmedEnd - dev/PLAN_hdr_hudless.md "The latch": a final picture drawn into without a picture copied in first ends a
+// first-pattern frame - see target(). On by default since 2026-11-29 (Cyberpunk: held after FG and HDR off); FinalUnarmedEnd=0
+// off. Read with FW_D3D11_BB_HUD, every 300 presents)
+bool g_final_unarmed_on = true, g_final_unarmed_logged = false;
 std::unordered_set<std::uint64_t> g_overwritten;
 std::uint64_t g_logged_before = 0;
 std::uint64_t g_hud_picture = 0;  // the picture the HUD was last seen drawn into (third pattern)
@@ -373,6 +377,12 @@ void target(command_list* cmd, resource_view first, bool depth) {
     }
     if (!layer_api(dev)) return;
     // Second pattern: the final picture bound as a render target after a picture was copied into it: the HUD's turn.
+    // (FinalUnarmedEnd, on by default - dev/PLAN_hdr_hudless.md "The latch": a final picture bound with no picture copied into
+    // it first - drawn whole, then copied onto the back buffer - while a cleared layer was drawn this frame ends the frame as
+    // the final draw onto a back buffer does. Cyberpunk, once its frame generation was on in a session: its final draw goes
+    // into an intermediate 4K texture copied onto the back buffer - drawn into, so the copy did not end the frame either -
+    // and stays so after FG is off until a restart: no HUD layer, the HUD moved with the picture)
+    bool final_unarmed = false;
     if (dev->get_api() == device_api::d3d12) {
         std::uint64_t hudless = 0;
         std::uint32_t hstate = 0;
@@ -384,6 +394,7 @@ void target(command_list* cmd, resource_view first, bool depth) {
                 ++g_final_binds;
                 if (!fin.armed) {
                     ++g_unarmed;
+                    final_unarmed = g_final_unarmed_on && g_order && !g_taken;
                 } else {
                     fin.armed = false;
                     const auto it = fin.states.find(cmd->get_native());
@@ -422,10 +433,14 @@ void target(command_list* cmd, resource_view first, bool depth) {
             if (depth) g_with_depth.insert(r.handle);
             return;
         }
-        if (!is_back_buffer(r.handle) || !g_order || g_taken) return;
+        if ((!is_back_buffer(r.handle) && !final_unarmed) || !g_order || g_taken) return;
+        if (final_unarmed && !g_final_unarmed_logged) {
+            g_final_unarmed_logged = true;
+            fw::diag_log(reshade::log::level::info, "XPAR: the final draw goes into a final picture copied onto the back buffer - taken as the frame's end (FinalUnarmedEnd; =0 turns it off)");
+        }
     }
-    // The final draw (a back buffer bound as the render target).
-    end_of_frame(dev, cmd, "the final draw");
+    // The final draw (a back buffer bound as the render target - or, FinalUnarmedEnd, a final picture drawn whole).
+    end_of_frame(dev, cmd, final_unarmed ? "the final draw into a final picture" : "the final draw");
 }
 // The frame's end (first pattern): the layer the game can read now handed over - on this command list - and the frame's
 // layers start over. Driven by the game's own steps, not by presents: a game recording ahead (DOOM Eternal) records the
@@ -862,6 +877,8 @@ void on_present(swapchain* chain) {
     if (g_presents % 300 == 0) {  // (dev key D3D11BackBufferHud: on unless =0)
         wchar_t v[4]{};
         g_bb11_on = !(GetEnvironmentVariableW(L"FW_D3D11_BB_HUD", v, 4) && v[0] == L'0');
+        wchar_t u[4]{};
+        g_final_unarmed_on = !(GetEnvironmentVariableW(L"FW_FINAL_UNARMED", u, 4) && u[0] == L'0');
     }
     g_vk_finished = 0;
     g_vk_layer_frame = false;

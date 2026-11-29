@@ -7,6 +7,7 @@
 #include "presenter/camera_search.hpp"
 #include "presenter/renderer.hpp"
 #include "presenter/output_effects.hpp"
+#include "presenter/memory_guard.hpp"
 #include "shared/camera_check.hpp"
 #include "shared/test_bench.hpp"
 #include <shellapi.h>
@@ -741,60 +742,7 @@ struct VramMonitor {
     }
 };
 
-// Video memory guard. Windows gives the presenter a budget of the GPU's memory, which shrinks as the game takes more;
-// past it, the presenter's textures are moved out to system memory and every pass - and the game with them - slows down
-// tenfold (Enshrouded on an 8 GB card at 4K output: 16 -> 0.3 game frames taken in per second, the game at 10 fps).
-// Close to the budget the parts that can go are let go of, a step every few seconds: 1 the sight reticle layers, 2 the
-// background memory, 3 XPAR steps aside (nothing drawn: the game as it is, as with reprojection off - its textures,
-// untouched, are the first Windows moves out) - only past 98% of the budget, an edge case (92% until 2026-10-21). Back once
-// what the presenter uses now and what the steps freed (measured at the reading after each) fit within 90% of the budget
-// again, for 5 s - every step that fits at once (until 2026-10-21: 80%, 20 s and one step at a time - a minute or more after
-// the game had freed the memory). When it has to step up again within 30 s of coming back it waits longer: 10, 20, 30 s;
-// 5 s again after two quiet minutes (the user, 2026-10-21). The HUD and the warp itself are never cut down: what is shown
-// is as good as before, or the game as it is.
-// (Until 2026-10-20 it waited for the use at the time of the step to fit: Cyberpunk on one 8 GB card at 4K let its memory
-// go at 1182 MB, then used 589 once the upscaler-output copies went - and the memory never came back: the screen's edge
-// and what the gun uncovers guessed for the rest of the session, as if the memory reset.)
-struct MemoryGuard {
-    int level = 0;
-    double changed = -1e9, roomy_since = -1, polled = -1, recovered = -1e9, hold = 5.0;
-    double before_mb[4] = {}, freed_mb[4] = {};  // (the use when it stepped up to each level, and what that step freed)
-    bool measuring = false;
-    static const char* what(int level) {
-        return level == 1 ? "the sight reticle layers" : level == 2 ? "the background memory" : "XPAR itself (stepped aside, the game as it is)";
-    }
-    // (on every new reading; true when the level changed)
-    bool update(const VramMonitor& v, double now) {
-        if (v.last_poll == polled || v.budget_mb <= 0) return false;
-        polled = v.last_poll;
-        if (measuring && level > 0 && now - changed >= 2.0) {  // (the step's textures retired by now)
-            freed_mb[level] = std::max(0.0, before_mb[level] - v.own_mb);
-            measuring = false;
-        }
-        if (now - recovered > 120.0 && now - changed > 120.0) hold = 5.0;  // (quiet for two minutes: back after 5 s again)
-        if (v.own_mb > 0.98 * v.budget_mb && level < 3 && now - changed >= 4.0) {
-            if (now - recovered < 30.0) hold = std::min(hold * 2.0, 30.0);  // (5, 10, 20, 30 s)
-            before_mb[++level] = v.own_mb; freed_mb[level] = 0; measuring = true; changed = now; roomy_since = -1;
-            logf("video memory short: %s %.0f MB of a %.0f MB budget - %s let go of", VramMonitor::who(), v.own_mb, v.budget_mb, what(level));
-            return true;
-        }
-        if (level > 0 && !measuring && v.own_mb + freed_mb[level] < 0.9 * v.budget_mb) {
-            if (roomy_since < 0) roomy_since = now;
-            if (now - roomy_since >= hold) {
-                // (every step whose memory fits too, at once)
-                double back = 0;
-                while (level > 0 && v.own_mb + back + freed_mb[level] < 0.9 * v.budget_mb) {
-                    back += freed_mb[level];
-                    logf("video memory: room again (%.0f MB used + %.0f MB freed, a %.0f MB budget) - %s back", v.own_mb, back, v.budget_mb, what(level));
-                    --level;
-                }
-                changed = recovered = now; roomy_since = -1;
-                return true;
-            }
-        } else roomy_since = -1;
-        return false;
-    }
-};
+// Video memory guard: presenter/memory_guard.hpp (fw::MemoryGuard - read with VramMonitor's readings below).
 
 // Feature test (development - Settings::dev_features_off, the panel's "Feature test", shown with ShowAllSettings=1): each
 // category of work switched off over the settings by what it does in the picture, so that a game shows what each costs and
@@ -1234,6 +1182,13 @@ void render_thread() {
         g_flow_light_env = env_on(L"FW_FLOW_LIGHT");
         renderer.set_flow_light(g_flow_light_env);
         if (g_flow_light_env) logf("XPAR's own motion estimate with fewer refinements (development: FlowLight)");
+        {   // (on by default since 2026-11-29: UiTagHdr=0 lays an 8-bit UI layer on an HDR picture as stored, as before)
+            wchar_t v[4]{};
+            if (GetEnvironmentVariableW(L"FW_UI_TAG_HDR", v, 4) && v[0] == L'0') {
+                renderer.set_ui_tag_hdr_skip(false);
+                logf("an 8-bit UI layer from the game's tags on an HDR picture: laid as stored, as before (development: UiTagHdr=0)");
+            }
+        }
         if (env_on(L"FW_LAYER_MOTION")) { renderer.set_layer_check_motion(true); logf("the game's HUD layer checked by the scenery's motion where there is no upscaler output (development: LayerCheckMotion)"); }
         {   // (CameraScenery, on unless =0 - FW_CAMERA_SCENERY)
             wchar_t v[4]{};
@@ -1255,7 +1210,14 @@ void render_thread() {
     VramMonitor vram;
     vram.init(sh.adapter);
     vram.poll(now_seconds(), "start");
-    MemoryGuard memory_guard;
+    fw::MemoryGuard memory_guard;
+    memory_guard.log = logf;
+    {   // (VramRetryOnToggle, on by default - dev/PLAN_vram_retry.md: reprojection off and on again retries at once; =0 off)
+        wchar_t v[4]{};
+        memory_guard.retry_on_toggle = !(GetEnvironmentVariableW(L"FW_VRAM_RETRY", v, 4) && v[0] == L'0');
+        if (!memory_guard.retry_on_toggle) logf("video memory guard: reprojection off and on again does not retry - the guard's own timer only (development: VramRetryOnToggle=0)");
+    }
+    bool guard_was_enabled = sh.settings.enabled != 0;
     Latewarp12 latewarp;
     if (g_app.in_process) logf("in the game's process on its device: latewarp not used");  // (the game's own NGX)
     else if (!latewarp.initialize(renderer.device(), g_app.base_dir, g_app.data_dir / L"logs"))
@@ -1479,11 +1441,17 @@ void render_thread() {
         }
         Settings settings = sh.settings;
         // (the memory guard: what it let go of stays off - see MemoryGuard)
-        vram.poll(now_seconds(), nullptr, memory_guard.level > 0);
+        // (reprojection turned back on while the guard holds something back: a retry - everything back, checked again at once;
+        // MemoryGuard::retry - VramRetryOnToggle=0 turns it off)
+        if (settings.enabled && !guard_was_enabled && !g_app.in_process && memory_guard.retry(now_seconds()))
+            vram.poll(now_seconds(), "a retry");
+        guard_was_enabled = settings.enabled != 0;
+        vram.poll(now_seconds(), nullptr, memory_guard.level > 0 || memory_guard.retrying(now_seconds()));
         // (not inside the game: the budget there is the game's and XPAR's together, and the game's own streaming answers to
         // it - Cyberpunk 2077 at 4K, 2026-10-27: stepped aside at 98%, then the game alone used 7.1-7.5 GB of a 6.9 GB budget
         // and XPAR never came back; stepping aside only made room the game took. Pressure is still logged - see VramMonitor)
-        if (!g_app.in_process && memory_guard.update(vram, now_seconds())) {
+        const fw::GuardReading reading{vram.last_poll, vram.own_mb, vram.budget_mb, VramMonitor::who()};
+        if (!g_app.in_process && memory_guard.update(reading, now_seconds())) {
             if (memory_guard.level >= 1) renderer.release_reticle_layers();
             if (memory_guard.level >= 2) renderer.release_memory();
         }

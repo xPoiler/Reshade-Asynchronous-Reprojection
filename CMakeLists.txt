@@ -125,6 +125,10 @@ if(BUILD_TESTING)
   target_link_libraries(sl_read_tests PRIVATE fw_options)
   target_include_directories(sl_read_tests PRIVATE src)
   add_test(NAME sl_read COMMAND sl_read_tests)
+  add_executable(memory_guard_tests tests/memory_guard_tests.cpp)
+  target_link_libraries(memory_guard_tests PRIVATE fw_options)
+  target_include_directories(memory_guard_tests PRIVATE src)
+  add_test(NAME memory_guard COMMAND memory_guard_tests)
 
   # End-to-end on the real GPU: producer on one device, presenter renderer + Latewarp on another.
   add_executable(pipeline_tests tests/pipeline_tests.cpp src/addon/producer.cpp src/addon/vk_transport.cpp "${CMAKE_BINARY_DIR}/shaders.rc")

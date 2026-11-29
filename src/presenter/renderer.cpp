@@ -2431,8 +2431,14 @@ Texture2D<float4> hu_prev_t : register(t2);
     const bool matches = hh_counts_u.Load(8) * 2 < out_size.x * out_size.y;
     const float3 f = hh_frame_t.Load(int3(id.xy, 0)).rgb, h = hh_hudless_t.Load(int3(id.xy, 0)).rgb;
     const float3 d = f - h;
+    // (flag 8: a HUD-less picture in R11G11B10_FLOAT holding the frame's values - Cyberpunk's HDR10 picture - keeps 6, 6, 5 bits
+    // of mantissa, and the conversion cuts rather than rounds: the frame brighter in 91/82/98% of R/G/B, by ~2% of the value -
+    // a whole step, up to 1/64, 1/64, 1/32 of it, plus the frame's own half of 1/1023. Within that the two are the same
+    // picture. Capture 27: the layer's faint coverage (under 0.05) along the scenery's edges 13.7% of the screen -> 1.9%,
+    // every pixel at 0.25 or more the same, 211 pixels over 0.05 dropped)
+    const float3 tol = (flags & 8) ? max(threshold, h * float3(1.0 / 64.0, 1.0 / 64.0, 1.0 / 32.0) + 0.5 / 1023.0) : threshold;
     float a = 0;
-    if (matches && max(abs(d.r), max(abs(d.g), abs(d.b))) > threshold) {
+    if (matches && any(abs(d) > tol)) {
         const float3 top = max(f, 1.0);
         const float3 need = d < 0 ? -d / max(h, 1e-4) : d / max(top - h, 1e-4);
         a = saturate(max(need.r, max(need.g, need.b)));
@@ -11997,7 +12003,16 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
     const DXGI_FORMAT ui_source = static_cast<DXGI_FORMAT>(ui.format);
     const DXGI_FORMAT ui_format = ui_source == DXGI_FORMAT_R8_UNORM ? DXGI_FORMAT_R8_UNORM
                                   : ui_source == DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R16G16B16A16_FLOAT;
-    if (sources[kUi] && ui.width == bb.width && ui.height == bb.height && ensure_private(kPUi, bb.width, bb.height, ui_format)) {
+    // (set_ui_tag_hdr_skip, on by default since 2026-11-29: an 8-bit UI layer on an HDR picture - RE Requiem with DLSS frame generation in HDR tags
+    // its UI in SDR values (white 0.72 stored) while it lays it at 0.54 in PQ: laid as stored, the menu came out far too bright,
+    // capture 5. With a HUD-less picture beside it the layer is taken from that one and the frame instead - cs_hudless_ui,
+    // exact in the frame's own encoding)
+    const DXGI_FORMAT bb_srv = srv_format(static_cast<DXGI_FORMAT>(bb.format)), ui_srv = srv_format(ui_source);
+    const bool hdr_picture = bb_srv == DXGI_FORMAT_R10G10B10A2_UNORM || bb_srv == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    const bool ui_8bit = ui_srv == DXGI_FORMAT_R8G8B8A8_UNORM || ui_srv == DXGI_FORMAT_B8G8R8A8_UNORM;
+    const bool hudless_beside = sources[kHudless] && m.tex[kHudless].width == bb.width && m.tex[kHudless].height == bb.height;
+    const bool ui_skipped = ui_tag_hdr_skip_ && hdr_picture && ui_8bit && hudless_beside;
+    if (sources[kUi] && !ui_skipped && ui.width == bb.width && ui.height == bb.height && ensure_private(kPUi, bb.width, bb.height, ui_format)) {
         convert(sources[kUi], static_cast<DXGI_FORMAT>(ui.format), slot, kUi, kPUi, bb.width, bb.height);
         out.has_ui = true;
     }
@@ -12135,7 +12150,10 @@ IngestedSource Renderer::ingest(const Shared& shared, int slot, const std::funct
         ensure_private(kPUi, bb.width, bb.height, synth_format)) {
         XConstants h{};
         h.out_size[0] = bb.width; h.out_size[1] = bb.height;
-        h.flags = (ui_before ? 1u : 0u) | (hud_keep_check_ ? 2u : 0u) | (ui_before && split_ ? 4u : 0u);
+        // (flag 8: the HUD-less picture in R11G11B10_FLOAT - Cyberpunk in HDR, dev/PLAN_hdr_hudless.md: differences within its
+        // rounding are none - see cs_hudless_ui)
+        const bool hudless_float = static_cast<DXGI_FORMAT>(m.tex[kHudless].format) == DXGI_FORMAT_R11G11B10_FLOAT;
+        h.flags = (ui_before ? 1u : 0u) | (hud_keep_check_ ? 2u : 0u) | (ui_before && split_ ? 4u : 0u) | (hudless_float ? 8u : 0u);
         D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
         raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS;
         raw.Buffer.NumElements = 4; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;

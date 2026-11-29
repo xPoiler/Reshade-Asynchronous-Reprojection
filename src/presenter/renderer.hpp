@@ -516,6 +516,9 @@ public:
     // (development, dev key LayerCheckMotion: the game's HUD layer checked where there is no upscaler output to check it against -
     // by the scenery's motion under it: a HUD stays on the screen, a layer of the 3D picture moves with the scenery. See cs_layer_check)
     void set_layer_check_motion(bool on) { layer_check_motion_ = on; }
+    // (UiTagHdr - dev/PLAN_hdr_hudless.md, on by default: an 8-bit UI layer from the game's tags beside a HUD-less picture, on an HDR
+    // picture, left out - the layer taken from the HUD-less picture and the frame instead, in the frame's own encoding)
+    void set_ui_tag_hdr_skip(bool on) { ui_tag_hdr_skip_ = on; }
     // (development, same plan: with XPAR's own motion estimate and the camera known, fill_from_camera gives the scenery the
     // camera's motion - the estimate's kept where it moves on its own, see cs_camera_fill flag 1)
     void set_camera_scenery(bool on, float gate_px = 2.0f, bool by_confidence = false) { camera_scenery_ = on; camera_scenery_gate_ = gate_px; camera_scenery_conf_ = by_confidence; }
@@ -1070,7 +1073,8 @@ private:
     int layer_trust_ = 0;
     bool layer_cover_only_[kRing] = {};  // (that readback: the coverage alone - see build_no_warp_mask)
     bool layer_motion_[kRing] = {};      // ...and checked by the scenery's motion (set_layer_check_motion)
-    bool layer_check_motion_ = false, layer_prev_ok_ = false;  // (development: see set_layer_check_motion; kPLayerPrev: the frame before's layer)
+    bool layer_check_motion_ = false, layer_prev_ok_ = false;
+    bool ui_tag_hdr_skip_ = true;  // (see set_ui_tag_hdr_skip - on by default since 2026-11-29)  // (development: see set_layer_check_motion; kPLayerPrev: the frame before's layer)
     bool layer_full_ = false;            // ...the latest one read back: 90% of the screen or more
     bool layer_taken_ = false;           // ...one read back with some of it, under 90%: taken as the HUD, unchecked
     bool layer_learned_ = false;         // the last layer was the add-on's learned HUD point's (its absence: no word on the HUD)

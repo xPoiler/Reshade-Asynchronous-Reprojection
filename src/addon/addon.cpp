@@ -1351,6 +1351,16 @@ void draw_overlay(effect_runtime*) {
     else if (alive && p.memory_guard)
         ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "Video memory is short: XPAR let go of %s to stay within it.",
                            p.memory_guard >= 2 ? "the sight reticle layers and the background memory" : "the sight reticle layers");
+    // (VramRetryOnToggle, on by default - dev/PLAN_vram_retry.md: reprojection off and on again retries at once - the presenter's
+    // MemoryGuard::retry. The key reaches this process's environment at the presenter's launch - see launch_presenter)
+    if (alive && p.memory_guard) {
+        static int vram_retry = -1, vram_retry_frames = 0;
+        if (vram_retry < 0 || ++vram_retry_frames % 300 == 0) {
+            wchar_t v[4]{};
+            vram_retry = GetEnvironmentVariableW(L"FW_VRAM_RETRY", v, 4) && v[0] == L'0' ? 0 : 1;
+        }
+        if (vram_retry) ImGui::TextDisabled("To try again now, turn reprojection off and on.");
+    }
     if (alive && p.vram_pressure && p.memory_guard < 3) {
         if (p.vram_adapter_mb > 0 && p.vram_adapter_size_mb > 0)
             ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "Video memory is nearly full (%.1f of %.1f GB in use): the game and XPAR don't both fit,",

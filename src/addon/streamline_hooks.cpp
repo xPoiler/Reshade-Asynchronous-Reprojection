@@ -191,10 +191,22 @@ ID3D11DeviceContext* immediate_context(void* command_buffer) {
 
 // What XPAR takes a tag as (both APIs): kTexCount when not taken. Only the buffer types whose numbers are certain; UI colour was
 // identified from the logged list first. The upscaler's output (kSlScalingOutputColor) is handled apart (handle_tags).
+// (development key HudlessFloat - dev/PLAN_hdr_hudless.md: the HUD-less picture in R11G11B10_FLOAT taken too. Cyberpunk tags
+// it so with HDR on - refused, frame generation + HDR had no HUD layer and the HUD warped. On by default since 2026-11-29
+// (Cyberpunk HDR + FG, capture 28: the HUD held); HudlessFloat=0 refuses it as before. Read every 300 calls)
+bool hudless_float_on() {
+    static std::atomic<std::uint32_t> calls{0};
+    static std::atomic<bool> on{true};
+    if (calls.fetch_add(1, std::memory_order_relaxed) % 300 == 0) {
+        wchar_t v[4]{};
+        on.store(!(GetEnvironmentVariableW(L"FW_HUDLESS_FLOAT", v, 4) && v[0] == L'0'), std::memory_order_relaxed);
+    }
+    return on.load(std::memory_order_relaxed);
+}
 Tex tag_kind(std::uint32_t type, DXGI_FORMAT format, std::uint64_t width) {
     if (type == kSlDepth && is_depth_format(format)) return kDepth;
     if (type == kSlMotionVectors) return kMotion;
-    if (type == kSlHudless && is_rgba8(format)) return kHudless;
+    if (type == kSlHudless && (is_rgba8(format) || (format == DXGI_FORMAT_R11G11B10_FLOAT && hudless_float_on()))) return kHudless;
     // E33 (UE StreamlineCore): UI colour + alpha from the UI hint extraction pass, full-res BGRA8.
     if (type == kSlUiColorAlpha && is_rgba8(format) && g_producer->shared() && width == g_producer->shared()->backbuffer_width) return kUi;
     return kTexCount;

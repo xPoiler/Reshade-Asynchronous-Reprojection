@@ -44,6 +44,22 @@ inline constexpr DevKey kDevKeys[] = {
     {"TetherDetail", "FW_TETHER_D", L"FW_TETHER_D", '9', false},
     // (2026-11-28, dev/PLAN_fill_visibility.md: the no-stretch test's gap fill 0-7 and outline 0-3 - the Feature test panel picks over them)
     {"TetherFill", "FW_TETHER_FILL", L"FW_TETHER_FILL", '8', true},
+    // (2026-11-29, dev/PLAN_hdr_hudless.md step 1: the Streamline HUD-less picture in R11G11B10_FLOAT taken - Cyberpunk with HDR on;
+    // on by default since 2026-11-29 (Cyberpunk HDR + FG: the HUD held) - HudlessFloat=0 refuses it as before. Add-on side,
+    // streamline_hooks.cpp tag_kind)
+    {"HudlessFloat", "FW_HUDLESS_FLOAT", L"FW_HUDLESS_FLOAT", '1', true},
+    // (2026-11-29, dev/PLAN_hdr_hudless.md: an 8-bit UI layer from the game's tags on an HDR picture left out, the HUD layer taken
+    // from the HUD-less picture beside it instead - RE Requiem, DLSS FG + HDR, its menu laid far too bright. Presenter:
+    // Renderer::set_ui_tag_hdr_skip. On by default since 2026-11-29 (Requiem fixed in game) - UiTagHdr=0 lays it as stored, as before)
+    {"UiTagHdr", "FW_UI_TAG_HDR", L"FW_UI_TAG_HDR", '1', true},
+    // (2026-11-29, dev/PLAN_vram_retry.md: reprojection off and on again while the video memory guard holds something back brings
+    // everything back at once and checks again - still short: back in one step. Presenter: MemoryGuard::retry, panel hint in
+    // addon.cpp. On by default since 2026-11-29 - VramRetryOnToggle=0: the guard's own timer only, as before)
+    {"VramRetryOnToggle", "FW_VRAM_RETRY", L"FW_VRAM_RETRY", '1', true},
+    // (2026-11-29, dev/PLAN_hdr_hudless.md "The latch": a final picture drawn whole - no picture copied in - then copied onto the
+    // back buffer ends a first-pattern frame (Cyberpunk after its frame generation was on). Add-on: ui_layer.cpp target(). On by
+    // default since 2026-11-29 - FinalUnarmedEnd=0 turns it off)
+    {"FinalUnarmedEnd", "FW_FINAL_UNARMED", L"FW_FINAL_UNARMED", '1', true},
     {"TetherOutline", "FW_TETHER_OUTLINE", L"FW_TETHER_OUTLINE", '3', true},  // (flat areas' limit up to 1 + n times)
     // (2026-11-25, dev/PLAN_exact_camera_motion.md step 1: with XPAR's own motion estimate and the game's camera found, the scenery's
     // motion from that camera and depth - the estimate kept where it is 2 render px or more off it. On by default since 2026-11-25 (fine in
