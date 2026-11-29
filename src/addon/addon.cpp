@@ -1900,6 +1900,10 @@ void draw_overlay(effect_runtime*) {
              "On: XPAR frame generation mixes in the frame before only where something moves on its own within reach - not on "
              "scenery whose vectors differ a little from the camera's. Needs \"Passes limited to where they matter\" on. Off: "
              "blended wherever the vectors differ from the camera's, as before."},
+            {fw::kDevTetherDither, "Continuous warp: no stretch (gaps filled, 2026-11-29)",
+             "On: the continuous warp still decides what holds, but nothing is shown stretched or pulled - the scenery the field "
+             "dragged is shown where its own motion lands it, and the gaps that leaves beside the weapon, a character or anything "
+             "nearer are filled from behind, steady across game frames. Off: the scenery beside them stretched, as before."},
         };
         ImGui::TextUnformatted("Unticked = switched off now (not saved). Each change is logged with the GPU time before it.");
         for (const auto& c : categories) {
@@ -1907,7 +1911,33 @@ void draw_overlay(effect_runtime*) {
             if (ImGui::Checkbox(c.name, &on)) s.dev_features_off = on ? (s.dev_features_off & ~c.bit) : (s.dev_features_off | c.bit);
             hint(c.what);
         }
-        // (variants - ticked = tried instead of the shipped way: none now; blend only near movers shipped 2026-11-25)
+        // (the no-stretch picks - shipped 2026-11-29 as a category above, its fill and outline still to compare)
+        {
+            // (its picks - dev/PLAN_fill_visibility.md: dev_features_off bits 16-21, 0 = the default / the env's)
+            static const char* const fills[] = {"Default (7, or FW_TETHER_FILL)", "0: the frame as it is", "A: memory, else stretched far",
+                                                "B: memory, else far edge / stretched", "C: as B, pattern with the scenery",
+                                                "4: steady (the refresh before's fill, carried)", "5: push-pull from behind",
+                                                "6: steady, else push-pull", "7: steady across game frames", "8: ghosting (what moves, stretched)"};
+            static const int fill_bits[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+            int fi = int((s.dev_features_off >> fw::kDevFillShift) & 15u);
+            if (fi > 9) fi = 0;
+            ImGui::SetNextItemWidth(320);
+            if (ImGui::Combo("Gap fill (test)", &fi, fills, 10))
+                s.dev_features_off = (s.dev_features_off & ~(15u << fw::kDevFillShift)) | (std::uint32_t(fill_bits[fi]) << fw::kDevFillShift);
+            hint("What the no-stretch test shows in a gap no frame has. A-C and 4-6 take the background memory first; 4 keeps the "
+                 "refresh before's fill of the same spot of the far scenery (steadier between game frames); 5 a smooth fill from the "
+                 "far side's colours (push-pull); 6 the steady fill, else push-pull; 7 as 4, kept across game frames too (up to three); 8 ghosting: what moves stretched into the gap, no memory.");
+            static const char* const outlines[] = {"Default (1 px movers only, or FW_TETHER_OUTLINE)", "2 rendered px", "1 rendered px", "None",
+                                                   "1 rendered px, movers only"};
+            int oi = int((s.dev_features_off >> fw::kDevOutlineShift) & 7u);
+            if (oi > 4) oi = 0;
+            ImGui::SetNextItemWidth(320);
+            if (ImGui::Combo("Outline kept (test)", &oi, outlines, 5))
+                s.dev_features_off = (s.dev_features_off & ~(7u << fw::kDevOutlineShift)) | (std::uint32_t(oi) << fw::kDevOutlineShift);
+            hint("How close to a nearer thing's edge the no-stretch test keeps the field's placing (its anti-aliased outline goes "
+                 "with it): wider stops more specks of it floating off, but shows as a ring of background around it. Movers only: a nearer thing "
+                 "that moves with what is beside it (the far ground against the sky at the horizon) has no outline kept.");
+        }
         if (ImGui::Button("All as shipped")) s.dev_features_off = 0;
     }
 

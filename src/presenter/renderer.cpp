@@ -353,7 +353,8 @@ cbuffer W : register(b1) {
     float4 wh0, wh1;          // (claims made for an earlier refresh of this frame - see ow_claims_uv: the homography from
     float2 wh2;               // this refresh's NDC to theirs, rows h00 h01 h02 h10 / h11 h12 h20 h21 / h22; wh2.y 1 in use;
                               // wh2.y + 4: the "Whole pixels" setting - see ow_pick, ow_claims_kind)
-float ow_claims_kind() { return wh2.y >= 3.5 ? wh2.y - 4.0 : wh2.y; }
+float ow_wh2_base() { return wh2.y - 8.0 * floor((wh2.y + 0.5) / 8.0); }  // (wh2.y + 8 x code: the stretch limit's - see tether_limit_at)
+float ow_claims_kind() { const float b = ow_wh2_base(); return b >= 3.5 ? b - 4.0 : b; }
 };
 // View distance (clip w) of a point from its stored depth, whichever way round depth is stored.
 float view_w(float d) {
@@ -3760,6 +3761,22 @@ float2 ow_own(float2 s);
 static const float kTetherL = 0.5;
 bool ow_tether() { return (uint(threshold + 0.5) & 131072u) != 0; }
 Texture2D<float2> ow_tether_t : register(t19);
+// (the Feature test "no stretch, gaps dithered" - see ow_scene_from: the solve's span tiles, cs_tether_span, at t20 - code bit 13
+// set when bound, bits 14-18 the solve's block in rendered px. A tile with no tear within reach was left as it was by every
+// pass - no block there corrected - so nothing in it can have been dragged: the test's own reads skipped there)
+Texture2D<float> ow_span_t : register(t20);
+bool ow_tether_quiet(float2 src) {
+    const uint code = uint(floor((wh2.y + 0.5) / 8.0));
+    if (!((code >> 13) & 1u)) return false;
+    const float b = float(max((code >> 14) & 31u, 1u));
+    const int2 hs = int2((rect.zw + uint(b) - 1) / uint(b));
+    const int2 bl = clamp(int2(floor(src * float2(rect.zw) / b - 0.5)), int2(0, 0), hs - 1);
+    const int2 tl = bl / 8, th = min(bl + 1, hs - 1) / 8;  // (the four blocks tether_field_with takes - their tiles)
+    // (FXC reads every operand of && anyway: four loads, the same tile mostly)
+    const float m = max(max(ow_span_t.Load(int3(tl, 0)), ow_span_t.Load(int3(th.x, tl.y, 0))),
+                        max(ow_span_t.Load(int3(tl.x, th.y, 0)), ow_span_t.Load(int3(th, 0))));
+    return m < 0.5;  // (as cs_tether_step's skip)
+}
 bool ow_held(int3 p) {
     // (the continuous warp holds the HUD alone - a sight's glass, 0.96, moves with the camera through the field instead: see
     // cs_tether_init. Held, it was the old way's hold, and false sight windows in third-person games held parts of the
@@ -4186,7 +4203,7 @@ uint ow_beside_held(int2 r) {
 // the far surface's own share - see ow_behind)
 uint ow_dev() { return uint(threshold + 0.5); }
 // (wh2.y 4 and up - the "Whole pixels" setting: the warp's picture from the nearest game pixel, see ow_nearest; off: bilinear)
-float4 ow_pick(float2 uv) { return wh2.y >= 3.5 ? ow_nearest(uv) : ow_bilinear(uv); }
+float4 ow_pick(float2 uv) { return ow_wh2_base() >= 3.5 ? ow_nearest(uv) : ow_bilinear(uv); }
 bool ow_rim(float2 s, float nk) {
     if ((ow_dev() & 3u) == 0) return false;
     const float m = ow_mask_t.Load(int3(min(uint2(saturate(s) * float2(out_size)), out_size - 1), 0)).x;
@@ -4340,7 +4357,7 @@ float2 tether_target(uint2 p, out bool held) {
     return (l - s) * float2(rect.zw);
 }
 // (blocks of B x B rendered pixels, B = groups_x: sized so that there are about 960 x 540 of them whatever the game renders at)
-uint tether_b() { return max(1u, groups_x); }
+uint tether_b() { return max(1u, groups_x & 65535u); }  // (the high bits: the no-stretch test's picks on the final warp - ow_fill_mode)
 uint2 tether_blocks() { return (rect.zw + tether_b() - 1) / tether_b(); }
 RWTexture2D<float4> tt_half_u : register(u0);  // (the blocks: displacement xy, rendered px; z its nearness)
 RWTexture2D<float2> tt_tb_u : register(u1);    // (the blocks' displacement as asked for - their corrections are against it)
@@ -4481,11 +4498,26 @@ uint2 tether_reach_set(uint2 r, int k, uint v) {
     const float2 tx = d > 0 ? (float2(rect.zw) + m - sp) / max(d, 1e-6) : d < 0 ? (-m - sp) / min(d, -1e-6) : float2(1, 1);
     d *= saturate(min(tx.x, tx.y));
     const float bn = asfloat(pick.y) + (held ? 4096.0 : 0.0);
-    tt_half_u[id.xy] = float4(d, bn, 0);
+    // (development, TetherDetail - see tether_limit_at: the block's detail, the shown frame's luma range over a 3 x 3 grid of the
+    // block, tone-compressed l / (1 + l); kept in w through the passes. 0 without the variant, as always)
+    float det = 0;
+    [branch] if (((uint(floor((wh2.y + 0.5) / 8.0)) >> 8) & 15u) != 0) {
+        float lo = 1e9, hi = -1e9;
+        [unroll] for (int j = 0; j < 9; ++j) {
+            const float2 s = (float2(id.xy * tether_b()) + float(tether_b()) * (float2(j % 3, j / 3) + 0.5) / 3.0) / float2(rect.zw);
+            const float l = dot(ow_color_t.SampleLevel(ow_linear, s, 0).rgb, float3(0.2126, 0.7152, 0.0722));
+            const float c = max(l, 0.0) / (1.0 + max(l, 0.0));
+            lo = min(lo, c); hi = max(hi, c);
+        }
+        det = hi - lo;
+    }
+    tt_half_u[id.xy] = float4(d, bn, det);
     tt_tb_u[id.xy] = d;
 }
 // One pair of blocks, dp and its neighbour dq in direction k, step blocks apart (ap, aq: their displacements as asked for): the
 // pull on dp if they part by more than the limit, added to corr (true then)
+// (the stretch limit, rendered px a px, of the block being solved - set by its pass before its pairs, see tether_limit_at)
+static float tp_lim = kTetherL;
 bool tether_pull(float3 dp, float3 dq, float2 ap, float2 aq, bool same, int k, int step, inout float2 corr) {
     const float len = length(float2(kRetDirs[k]));
     const float2 n = float2(kRetDirs[k]) / len;
@@ -4501,7 +4533,7 @@ bool tether_pull(float3 dp, float3 dq, float2 ap, float2 aq, bool same, int k, i
     // at most, the floor 16 blocks apart was two and the coarse passes dragged it as before - specks)
     const float2 dd = dq.xy - dp.xy - (same ? aq - ap : float2(0, 0));
     const float2 t = float2(-n.y, n.x);
-    const float lim = kTetherL * float(tether_b()) * len * float(step);  // (a block is B rendered px)
+    const float lim = tp_lim * float(tether_b()) * len * float(step);  // (a block is B rendered px)
     const float a = dot(dd, n) - lim, b = abs(dot(dd, t)) - lim;
     if (!(a > 0 || b > 0)) return false;
     const float2 v = n * max(a, 0.0) + t * (sign(dot(dd, t)) * max(b, 0.0));
@@ -4570,6 +4602,26 @@ groupshared float ts_max[64];
     }
     if (gi == 0 && all(int2(gid.xy) < ts)) tt_need_u[gid.xy] = ts_max[0];  // (u0: the span's own texture)
 }
+// The stretch limit at block p (development, dev keys TetherLimit / TetherWidth - set_tether_limit; code 0: kTetherL as always).
+// code = floor(wh2.y / 8): its low 4 bits the limit in quarters of a px a px (0: kTetherL), the next 4 the band's width cap in
+// 16 output px at 1080p (0: none). With a cap the limit grows with the tear within reach - the span (see cs_tether_need: the
+// reach a tear needs at kTetherL, in blocks, a power of 2 at most 2x under) - so that the band is about that wide whatever
+// the tear: limit = max(L, tear / W). Needs the span (set_tether_skip, on by default); without it, L alone.
+// Bits 8-11 (TetherDetail, d): flat blocks may stretch more - the limit times 1 + d where the block's detail (see cs_tether_init)
+// is 0, falling to 1x by a luma range of 0.04 (tone-compressed): the stretch goes where the eye finds nothing to compare.
+float tether_limit_at(int2 p, bool have_span, float detail) {
+    const uint code = uint(floor((wh2.y + 0.5) / 8.0));
+    if (code == 0) return kTetherL;
+    const uint lq = code & 15u, wq = (code >> 4) & 15u, dq = (code >> 8) & 15u;
+    float l = lq == 0 ? kTetherL : 0.25 * float(lq);
+    if (dq != 0) l *= lerp(1.0 + float(dq), 1.0, saturate(detail / 0.04));
+    if (wq != 0 && have_span) {
+        const float w = 16.0 * float(wq) * float(rect.w) / 1080.0;  // (the cap in rendered px)
+        const float tear = tt_span_t.Load(int3(p / 8, 0)) * kTetherL * float(tether_b());
+        l = max(l, tear / max(w, 1.0));
+    }
+    return l;
+}
 [numthreads(8, 8, 1)] void cs_tether_step(uint3 id : SV_DispatchThreadID) {
     const uint2 hs = tether_blocks();
     if (any(id.xy >= hs)) return;
@@ -4592,6 +4644,7 @@ groupshared float ts_max[64];
     // overshot and the band came out streaked)
     float2 corr = 0;
     float count = 0;
+    tp_lim = tether_limit_at(p, skip_quiet, dp.w);
     const uint2 reach = tt_reach_t.Load(int3(p, 0));
     [unroll] for (int k = 0; k < 8; ++k) {
         const int2 q = p + kRetDirs[k] * step;
@@ -4604,7 +4657,7 @@ groupshared float ts_max[64];
         if (tether_pull(dp.xyz, dq.xyz, tt_tb_t.Load(int3(p, 0)), tt_tb_t.Load(int3(q, 0)), same, k, step, corr)) count += 1.0;
     }
     const float2 solved = dp.xy + (count > 0 ? corr / count : float2(0, 0));
-    tt_half_u[p] = float4(alpha < 0 ? solved - tt_tb_t.Load(int3(p, 0)) : solved, dp.z, 0);
+    tt_half_u[p] = float4(alpha < 0 ? solved - tt_tb_t.Load(int3(p, 0)) : solved, dp.z, dp.w);  // (w: the block's detail - see cs_tether_init)
 }
 // The solver's fine end - step 2 once, then step 1 four times, the default (set_tether_iterations) - in one dispatch: a 16 x 16
 // group's blocks and 6 around them (2 + 4 x 1, as far as five passes reach) in groupshared, the five passes between barriers.
@@ -4652,6 +4705,9 @@ groupshared float2 tf_t[kTfSide * kTfSide];  // (the displacement asked for - se
             const float3 dp = float3((it & 1) ? tf_b[c] : tf_a[c], tf_z[c]);
             float2 corr = 0;
             float count = 0;
+            float det = 0;
+            [branch] if (((uint(floor((wh2.y + 0.5) / 8.0)) >> 8) & 15u) != 0) det = tt_half_t.Load(int3(clamp(p, int2(0, 0), hs - 1), 0)).w;
+            tp_lim = tether_limit_at(p, (int(abs(alpha) + 0.5) & 16384) != 0, det);
             [unroll] for (int k = 0; k < 8; ++k) {
                 const int2 q = p + kRetDirs[k] * step;
                 if (any(q < 0) || any(q >= hs)) continue;
@@ -4850,7 +4906,7 @@ bool ow_mem_front(float2 uv, float cover_n) {
     ow_hidden_c = c;
     return true;
 }
-bool ow_mem_fill(float2 uv, float near_n, bool force = false, float far_n = -1e9, float cover_n = 1e9) {
+bool ow_mem_fill(float2 uv, float near_n, bool force = false, float far_n = -1e9, float cover_n = 1e9, float far_band = -1e9) {
     if (!(flags & 64) || (!(flags & 2097152) && !force)) return false;
     if (ow_mem_front(uv, min(near_n, cover_n))) return true;
     uint zw, zh;
@@ -4869,6 +4925,9 @@ bool ow_mem_fill(float2 uv, float near_n, bool force = false, float far_n = -1e9
     if (f.z <= 1e-6 || any(abs((ow_lands_by(s, f, 1.0, 1.0, 1.0) - uv) * float2(out_size)) > 1.5)) return false;
     if (!(flags & 134217728u) && ow_near(d) > near_n - 6.0) return false;
     if ((ow_dev() & 4096u) && ow_near(d) < far_n - 6.0) return false;
+    // (far_band - the no-stretch test's gap, see ow_scene_from: nothing farther than the dragged far surface either - remembered sky
+    // came in as a block where the wall beside it was uncovered, test game orbit 2026-11-28)
+    if (far_band > -1e8 && ow_near(d) < far_band - 6.0) return false;
     float4 c;
     if (!ow_from_memory(s, c)) return false;
     ow_hidden = true;
@@ -5178,6 +5237,89 @@ bool ow_find(float2 uv, out float2 src) {
     if (ow_mem_fill(uv, ow_near(ow_depth(src))) && in_frame) ow_path = 4;
     return true;
 }
+// (the no-stretch test: src within 2 rendered px of something clearly nearer - 6+ nearness steps - or of what is carried with the
+// camera (the mask's 0.65..0.9) is that thing's outline: its anti-aliased edge pixels carry the far surface's depth, and moved with
+// the far scenery they floated off it - the gun's dark edge in strips over the pillar beside it, a roof's edge in steps letting the
+// sky through (test game aim / orbit, 2026-11-28). There the tether's placing is kept, as with the box off)
+// (Feature test "no stretch": its picks, in groups_x's high bits on the final warp's dispatches only - Renderer::set_tether_fill,
+// set_tether_outline; the solve's passes take the block size from the low bits, tether_b. Fill 0-6 - see ow_scene_from; the
+// outline kept: 0 within 2 rendered px, 1 within 1, 2 none)
+uint ow_fill_mode() { return (groups_x >> 16) & 15u; }
+int ow_outline_r() { const uint o = (groups_x >> 20) & 3u; return o == 0 ? 2 : o == 1 || o == 3 ? 1 : 0; }
+// (outline 3 - 1 rendered px, movers only, 2026-11-29: a nearer thing counts only if its own motion is more than a rendered px off
+// src's - a carried gun, a character, a near wall in a strafe. The far ground at the horizon is far nearer than the sky but turns
+// with it: counted, every dragged sky pixel along the horizon was its "outline", kept dragged and shown as specks below the
+// line where a held gun's band reached it - test game seq_3, the gun just under the horizon)
+bool ow_tether_outline(float2 src) {
+    const int r = ow_outline_r();
+    if (r == 0) return false;
+    bool movers = ((groups_x >> 20) & 3u) == 3u;
+    const int side = 2 * r + 1;
+    const float fn = ow_near(ow_depth(src));
+    const float2 rp = 1.0 / float2(rect.zw);
+    float2 own = 0;
+    [branch] if (movers) {
+        const float3 f = ow_forward(src);
+        if (f.z <= 1e-6) movers = false;  // (no motion of its own to compare: as outline 1)
+        else own = ow_lands_raw(src, f) - src;
+    }
+    bool near = false;
+    [loop] for (int k = 0; k < side * side; ++k) {
+        const float2 q = saturate(src + float2(k % side - r, k / side - r) * rp);
+        const float m = ow_mask_t.Load(int3(min(uint2(q * float2(out_size)), out_size - 1), 0)).x;
+        if (m >= 0.65 && m < 0.9) { near = true; break; }
+        [branch] if (ow_near(ow_depth(q)) > fn + 6.0) {
+            if (!movers) { near = true; break; }
+            const float3 fq = ow_forward(q);
+            if (fq.z <= 1e-6 || any(abs((ow_lands_raw(q, fq) - q - own) * float2(rect.zw)) > 1.0)) { near = true; break; }
+        }
+    }
+    return near;
+}
+// (fill 4 / 6, the steady fill - dev/PLAN_fill_visibility.md part 3: a gap pixel keeps the fill the refresh before showed for the
+// same spot of the far scenery - t24 that refresh's output, its gap fills marked by alpha 2/3 (ow_store), t25 its camera rows 0-3 and
+// row 4 x 1 when it warped the same game frame. The spot: uv moved by the far surface's own motion between the two refreshes)
+Texture2D<float4> ow_fill_prev_t : register(t24);
+StructuredBuffer<float4> ow_fill_mat_t : register(t25);
+// (fill 5 / 6, push-pull - part 4: the frame's picture at half the output size with the near side of every depth step and what is
+// carried weighed 0, averaged down a pyramid and filled back up - cs_pp_init / cs_pp_down / cs_pp_up, once a game frame)
+Texture2D<float4> ow_push_t : register(t26);
+static bool ow_gapmark = false;  // (this pixel is a gap's fill: marked for the next refresh's steady fill - ow_store)
+// (fill 7: a fill's age in game frames - its alpha mark 2/3, 1/3, 0 for 0, 1, 2 frames carried over; t25 row 4 y: the refresh
+// before showed another game frame. Older than 2: started again - nothing invented stays longer than three game frames. Three
+// levels: what an output with two alpha bits keeps)
+static uint ow_gapage = 0;
+bool ow_steady(float2 src, float2 uv, out float4 c) {
+    c = 0;
+    if (ow_fill_mat_t[4].x < 0.5) return false;
+    const float4 p = float4(src.x * 2 - 1, 1 - src.y * 2, ow_depth(src), 1);
+    const float4 a = mul(p, clip_to_prev);
+    const float4 b = mul(p, float4x4(ow_fill_mat_t[0], ow_fill_mat_t[1], ow_fill_mat_t[2], ow_fill_mat_t[3]));
+    if (a.w <= 1e-6 || b.w <= 1e-6) return false;
+    const float2 up = uv + (float2(b.x / b.w, -b.y / b.w) - float2(a.x / a.w, -a.y / a.w)) * 0.5;
+    if (any(up < 0) || any(up >= 1)) return false;
+    const float4 v = ow_fill_prev_t.Load(int3(min(uint2(up * float2(out_size)), out_size - 1), 0));
+    uint age;
+    if (v.a >= 0.55 && v.a <= 0.8) age = 0;
+    else if (ow_fill_mode() == 7 && v.a >= 0.2 && v.a <= 0.45) age = 1;  // (the carried ages: fill 7's own marks)
+    else if (ow_fill_mode() == 7 && v.a <= 0.1) age = 2;
+    else return false;
+    age += ow_fill_mat_t[4].y > 0.5 ? 1u : 0u;
+    if (age > 2) return false;
+    ow_gapage = age;
+    c = float4(v.rgb, 1);
+    return true;
+}
+float4 ow_push_at(float2 src, float2 uv) {  // (the far surface's spot that lands on uv - its depth kept - in the push-pull picture)
+    const float d = ow_depth(src);
+    float2 s = src;
+    [unroll] for (int k = 0; k < 3; ++k) {
+        const float3 f = ow_forward_at(s, d);
+        if (f.z <= 1e-6) break;
+        s = saturate(s + uv - f.xy);
+    }
+    return float4(ow_push_t.SampleLevel(ow_linear, s, 0).rgb, 1);
+}
 // What the warp shows at an output pixel that is not held (src: where its search landed).
 float4 ow_scene_from(uint2 id, float2 uv, float2 src, bool valid);
 float4 ow_scene(uint2 id, float2 uv, out float2 src, out bool valid) {
@@ -5212,12 +5354,100 @@ bool ow_dither_warped(uint2 id, float2 uv, float2 src) {
     return (kOwBayer[(id.y & 3) * 4 + (id.x & 3)] + 0.5) / 16.0 < smoothstep(0.0, width, d);
 }
 float4 ow_scene_from(uint2 id, float2 uv, float2 src, bool valid) {
+    ow_gapmark = false;
     if (valid && ow_hidden) return ow_hidden_c;  // (uncovered, the memory has what is behind)
     // (ow_dev 8192 - set_dither_holes, development, the user's test of 2026-10-30: what no frame has - uncovered, the memory has nothing,
     // the ring's stretch - every other pixel of a Bayer pattern the frame as it is at that pixel, as the screen's edges; not
     // where that is something held: a copy of it)
     if ((ow_dev() & 8192u) && valid && (ow_path == 3 || ow_path == 7 || ow_path == 8 || ow_path == 9) &&
         kOwBayer[(id.y & 3) * 4 + (id.x & 3)] < 8.0 && !((flags & 2) && ow_held(int3(id.xy, 0)))) return ow_color_t.Load(int3(id.xy, 0));
+    // (development, Feature test "Continuous warp: no stretch, gaps dithered" - code bit 12 of wh2.y / 8, see tether_limit_at and
+    // Renderer::set_tether_dither, 2026-11-28: the field still decides what holds, but nothing is shown stretched or pulled. A
+    // source the field dragged - its displacement more than a rendered px off its own, ow_lands_raw - gives way to the scenery
+    // whose own motion lands on uv (two Newton steps from uv - its raw motion); where none does - the gap a held or nearer thing
+    // uncovers - every other pixel of a Bayer pattern is the frame as it is at that pixel, the rest the stretched warp, as the
+    // dithered screen edges. Not the carried weapon / character (the mask's 0.65..0.9): it keeps its own placing)
+    // (the gap's fill - code bits 19-20, Renderer::set_tether_fill, dev/PLAN_tether_dither_fill.md: 0 as above - the frame as it is,
+    // which next to a mover is often the mover itself (its colour dotted into the gap); 1-3 only from behind: the background memory
+    // where it has the spot and its surface is not nearer than the dragged far one, else 1 the stretched far scenery, 2 half by the
+    // Bayer pattern the far surface's own edge - stepped from the dragged source away from the pull, the first undragged pixel on the
+    // far surface's depth - and half the stretched far scenery; 3 as 2 with the pattern moved with the far scenery's own motion since
+    // the game frame, so the dots go with the scenery instead of crawling over it)
+    [branch] if (valid && ow_tether() && ((uint(floor((wh2.y + 0.5) / 8.0)) >> 12) & 1u) && all(src >= 0) && all(src <= 1) && !ow_tether_quiet(src)) {
+        const float mk = ow_mask_t.Load(int3(min(uint2(src * float2(out_size)), out_size - 1), 0)).x;
+        if (!(mk >= 0.65 && mk < 0.9) && !((flags & 2) && ow_held(int3(min(uint2(src * float2(out_size)), out_size - 1), 0)))) {
+            const float2 rpx = float2(rect.zw);
+            float2 s = src, raw0 = 0;
+            bool dragged = false, landed = false;
+            [loop] for (int k = 0; k < 3; ++k) {
+                const float3 fk = ow_forward(s);
+                if (fk.z <= 1e-6) break;
+                const float2 lk = ow_lands_raw(s, fk);
+                if (k == 0) {
+                    raw0 = lk - src;
+                    dragged = any(abs(ow_tether_t.SampleLevel(ow_linear, src, 0) - raw0 * rpx) > 1.0);
+                    if (dragged && ow_tether_outline(src)) dragged = false;  // (a nearer thing's outline: kept as the tether places it)
+                    if (!dragged) break;
+                } else if (all(abs(lk - uv) * rpx < 0.75)) {
+                    landed = true;
+                    break;
+                }
+                s += uv - lk;
+                if (any(s < 0) || any(s > 1)) break;
+            }
+            if (landed && !((flags & 2) && ow_held(int3(min(uint2(s * float2(out_size)), out_size - 1), 0)))) src = s;
+            else if (dragged && !((flags & 2) && ow_held(int3(id.xy, 0)))) {
+                // (4 the steady fill - the refresh before's fill of the same far spot, else as 3; 5 push-pull from behind; 6 the steady
+                // fill, else push-pull - after the memory, as 1-3. dev/PLAN_fill_visibility.md parts 3 and 4)
+                const uint fill = ow_fill_mode();
+                ow_gapmark = fill == 4 || fill == 6 || fill == 7;  // (7: as 4, carried across game frames too - see ow_steady)
+                ow_gapage = 0;
+                int2 bp = int2(id.xy);
+                if (fill >= 3) bp -= int2(floor(raw0 * float2(out_size) + 0.5));  // (with the far scenery's own motion)
+                const bool half = kOwBayer[(bp.y & 3) * 4 + (bp.x & 3)] < 8.0;
+                if (fill == 8) {
+                    // (8, ghosting - the user's pick 2026-11-29: the gap shows what moves, stretched into it - stepped from the dragged
+                    // source towards the pull, the first pixel clearly nearer than the far surface; none within reach: as unticked)
+                    const float far_n = ow_near(ow_depth(src));
+                    const float2 pull = ow_tether_t.SampleLevel(ow_linear, src, 0) - raw0 * rpx;  // (rendered px)
+                    const float pl = length(pull);
+                    const float2 toward = pull / max(pl, 1e-3) / rpx;
+                    const int n = min(int(ceil(pl)) + 2, 32);
+                    float2 q = src;
+                    [loop] for (int j = 0; j < n; ++j) {
+                        q += toward;
+                        if (any(q < 0) || any(q > 1)) break;
+                        if (ow_near(ow_depth(q)) > far_n + 6.0) { src = q; break; }
+                    }
+                } else if (fill == 0) {
+                    if (half) return ow_color_t.Load(int3(id.xy, 0));
+                } else {
+                    const float far_n = ow_near(ow_depth(src));
+                    if (ow_mem_fill(uv, far_n + 12.0, false, -1e9, 1e9, far_n)) { ow_path = 4; return ow_hidden_c; }  // (only within 6 steps of far_n)
+                    if (fill == 4 || fill == 6 || fill == 7) {
+                        float4 sc;
+                        if (ow_steady(src, uv, sc)) return sc;
+                    }
+                    if (fill == 5 || fill == 6) return ow_push_at(src, uv);
+                    if (fill >= 2 && half) {
+                        const float2 pull = ow_tether_t.SampleLevel(ow_linear, src, 0) - raw0 * rpx;  // (rendered px)
+                        const float pl = length(pull);
+                        const float2 away = -pull / max(pl, 1e-3) / rpx;  // (a rendered px away from the mover)
+                        const int n = min(int(ceil(pl)) + 2, 32);
+                        float2 q = src;
+                        [loop] for (int j = 0; j < n; ++j) {
+                            q += away;
+                            if (any(q < 0) || any(q > 1)) break;
+                            if (abs(ow_near(ow_depth(q)) - far_n) > 6.0) continue;  // (not the far surface)
+                            const float3 fq = ow_forward(q);
+                            if (fq.z <= 1e-6) break;
+                            if (all(abs(ow_tether_t.SampleLevel(ow_linear, q, 0) - (ow_lands_raw(q, fq) - q) * rpx) <= 1.0)) { src = q; break; }
+                        }
+                    }
+                }
+            }
+        }
+    }
     float4 c;
     if (!valid) {
         c = ow_color_t.Load(int3(id.xy, 0));  // nothing sensible to show (e.g. more than 90 degrees away)
@@ -5336,8 +5566,55 @@ float3 ow_faint(float3 c, int2 p, float2 src) {
 // up and lays held pixels and the UI layer over at full resolution)
 bool ow_low() { return (ow_dev() & 32u) != 0; }
 void ow_store(uint2 p, float3 c) {
+    // (alpha 2/3: a gap's fill, for the next refresh's steady fill - not under the HUD layer, whose colour it took on)
+    float a = 1.0;
+    [branch] if (ow_gapmark) { a = ow_gapage == 0 ? 0.6667 : ow_gapage == 1 ? 0.3333 : 0.0; if ((flags & 1) && ow_ui_at(int3(p, 0)).a > 0.0) a = 1.0; }  // (a branch: FXC's && reads both)
     if (ow_low()) ow_out_u[p >> 1] = float4(c, 1);
-    else ow_out_u[p] = float4(c, 1);
+    else ow_out_u[p] = float4(c, a);
+}
+// ---- push-pull (fill 5 / 6, dev/PLAN_fill_visibility.md part 4): level 0 at pp_u's size (a quarter of the output), premultiplied colour
+// and weight - 0 on what is carried or held and on the near side of a depth step (something 6+ nearness steps farther 3, 10 or 32
+// rendered px), 1 elsewhere; down: 2 x 2 averages; up: each level's holes filled from the coarser one (pp_src_t at t24)
+RWTexture2D<float4> pp_u : register(u0);
+Texture2D<float4> pp_src_t : register(t24);
+[numthreads(8, 8, 1)] void cs_pp_init(uint3 id : SV_DispatchThreadID) {
+    uint w, h;
+    pp_u.GetDimensions(w, h);
+    if (id.x >= w || id.y >= h) return;
+    const float2 uv = (float2(id.xy) + 0.5) / float2(w, h);
+    const float3 col = ow_color_t.SampleLevel(ow_linear, uv, 0).rgb;
+    const int3 op = int3(min(uint2(uv * float2(out_size)), out_size - 1), 0);
+    const float mk = ow_mask_t.Load(op).x;
+    float wt = 1.0;
+    if ((mk >= 0.65 && mk < 0.9) || ((flags & 2) && ow_held(op))) wt = 0.0;
+    else {
+        const float n = ow_near(ow_depth(uv));
+        const float2 rp = 1.0 / float2(rect.zw);
+        [loop] for (int k = 0; k < 24; ++k) {  // (8 directions at 3, 10 and 32 rendered px: 40 taps cost 1.2 ms a game frame at 4K)
+            float sa, ca;
+            sincos((k & 7) * 0.78539816, sa, ca);
+            const float2 q = saturate(uv + float2(ca, sa) * (k < 8 ? 3.0 : k < 16 ? 10.0 : 32.0) * rp);
+            if (ow_near(ow_depth(q)) < n - 6.0) { wt = 0.0; break; }
+        }
+    }
+    pp_u[id.xy] = float4(col * wt, wt);
+}
+[numthreads(8, 8, 1)] void cs_pp_down(uint3 id : SV_DispatchThreadID) {
+    uint w, h, sw, sh;
+    pp_u.GetDimensions(w, h);
+    pp_src_t.GetDimensions(sw, sh);
+    if (id.x >= w || id.y >= h) return;
+    float4 a = 0;
+    [unroll] for (int k = 0; k < 4; ++k) a += pp_src_t.Load(int3(min(id.xy * 2 + uint2(k & 1, k >> 1), uint2(sw, sh) - 1), 0));
+    pp_u[id.xy] = a * 0.25;
+}
+[numthreads(8, 8, 1)] void cs_pp_up(uint3 id : SV_DispatchThreadID) {
+    uint w, h;
+    pp_u.GetDimensions(w, h);
+    if (id.x >= w || id.y >= h) return;
+    const float4 v = pp_u[id.xy];
+    const float4 u = pp_src_t.SampleLevel(ow_linear, (float2(id.xy) + 0.5) / float2(w, h), 0);
+    pp_u[id.xy] = float4(v.rgb + (1.0 - saturate(v.a)) * u.rgb / max(u.a, 1e-4), 1.0);
 }
 // The output pixel's colour from where its search landed: the scene there, held pixels as the frame shows them, the
 // sight-reticle layer, the UI layer.
@@ -5422,6 +5699,18 @@ bool ow_lean_claim(float2 uv, out float2 src) {
     const int2 pb = ow_claimant(clamp(c0 + int2(bi % 3 - 1, bi / 3 - 1), int2(0, 0), int2(rect.zw) - 1), best);
     return ow_refine(uv, pb, float(best >> 22), src);
 }
+// (the Feature test "no stretch, gaps dithered" - see ow_scene_from: src one the field dragged, more than a rendered px off its own
+// motion - left for the full warp, which shows it unstretched or dithered. The rest stays in the fast passes, as unticked)
+bool ow_tether_dragged(float2 src) {
+    if (!ow_tether() || !((uint(floor((wh2.y + 0.5) / 8.0)) >> 12) & 1u)) return false;
+    if (ow_tether_quiet(src)) return false;
+    const float mk = ow_mask_t.Load(int3(min(uint2(saturate(src) * float2(out_size)), out_size - 1), 0)).x;
+    if (mk >= 0.65 && mk < 0.9) return false;
+    const float3 f = ow_forward(src);
+    if (f.z <= 1e-6) return false;
+    if (!any(abs(ow_tether_t.SampleLevel(ow_linear, src, 0) - (ow_lands_raw(src, f) - src) * float2(rect.zw)) > 1.0)) return false;
+    return !ow_tether_outline(src);  // (an outline: the full warp would keep it too)
+}
 // Output pixel p the plain way: true if written (what ow_scene + ow_finish give it), false: left for the full warp.
 bool ow_lean(uint2 p) {
     const int3 pi = int3(p, 0);
@@ -5453,6 +5742,7 @@ bool ow_lean(uint2 p) {
         if (any(src < half_px) || any(src > 1.0 - half_px)) return false;
         if ((flags & 2) && ow_held(int3(clamp(int2(src * float2(out_size)), int2(0, 0), int2(out_size) - 1), 0))) return false;
         if ((flags & 16777216) && any(min(src, 1.0 - src) * float2(out_size) < 0.03 * float(out_size.y))) return false;  // (dithered edges' band: the full path)
+        if (ow_tether_dragged(src)) return false;
         c = ow_pick(src);
         c = ow_two_frames(c, uv, src);
         if (flags & 2048) {
@@ -5577,6 +5867,7 @@ bool ow_seek(uint2 p) {
             const float sy = max(max(gy.x, gy.y), max(gy.z, gy.w)) - min(min(gy.x, gy.y), min(gy.z, gy.w));
             [branch] if (sx >= 0.5 || sy >= 0.5) src = ow_seek_rim(uv, src);
         }
+        if (ow_tether_dragged(src)) return false;
         c = ow_pick(src);
         c = ow_two_frames(c, uv, src);
         if ((flags & 16777216) && !ow_dither_warped(p, uv, src)) c = ow_color_t.Load(pi);  // (dithered edges: see ow_scene_from)
@@ -6769,7 +7060,7 @@ RWTexture2D<float4> rec_ui_u : register(u1);
 constexpr std::uint32_t kNoMotion = 0xFFFFu;  // (motion_channels_: no motion this frame)
 // Descriptor layout in the shader-visible heap.
 constexpr UINT kSrcSrv = 0;         // + slot * kTexCount + kind: shared textures
-constexpr UINT kPrivMax = 128;      // private textures at most
+constexpr UINT kPrivMax = 144;      // private textures at most
 constexpr UINT kPrivUav = 48;       // + private id
 constexpr UINT kPrivSrv = kPrivUav + kPrivMax;  // + private id
 // Compute pass tables (6 SRVs t0-t5, 2 UAVs u0-u1 each).
@@ -6793,7 +7084,7 @@ enum FlowTable : UINT { kFlowLuma, kFlowFeat, kFlowSearch, kFlowMedianAB, kFlowM
 // Passes on the second root signature (the XPAR warp and the moving objects): 12 SRVs t0-t11 and 2 UAVs
 // per table.
 constexpr UINT kHudTileHalf = 81920;  // (the sparse HUD detection's tile marks, bytes a half - see cs_hud_count)
-constexpr UINT kWSrvCount = 24, kWTableSize = kWSrvCount + 2;  // (t16-17: the memory's front layer - set_mem_two; t18 the weapon's motion; t19-20 the continuous warp's field - set_tether; t21-23 the frame before - ow_two_frames)
+constexpr UINT kWSrvCount = 27, kWTableSize = kWSrvCount + 2;  // (t24-26: the no-stretch test's steady fill and push-pull - see ow_steady)  // (t16-17: the memory's front layer - set_mem_two; t18 the weapon's motion; t19-20 the continuous warp's field - set_tether; t21-23 the frame before - ow_two_frames)
 // Combined HUD detection: the learned score kept alongside (cs_hud: u0 the score, u1 the counts) and its tiles (6 + 2).
 constexpr UINT kXLearnedUav = kXFlow + kFlowTables * 8, kXTilesSrv = kXLearnedUav + 2, kXTilesUav = kXTilesSrv + 6;
 // HUD learning (score_hud_probe): the probe into tiles, the sums cleared, the score (6 + 2 each).
@@ -6838,7 +7129,7 @@ enum WTable : UINT { kWWarp, kWShown, kWJoinInit, kWJoinAB, kWJoinBA, kWJoinFina
                      kWStill, kWHoldInit, kWHoldAB, kWHoldBA, kWHoldFinal, kWHoldFill, kWHoldFillFinal, kWGrowInit, kWGrowAB, kWGrowBA,
                      kWGrowFinal, kWWarpArgs, kWShareMeasure, kWShareH, kWShareV, kWShareBins, kWShareUp, kWShareResid, kWResidBlurH, kWResidBlurV, kWOwnUp, kWOwnHaloH, kWOwnHaloV, kWToPrev, kWSeamH, kWSeamV, kWAttHist, kWBeside, kWHeld, kWWarpUp,
                      kWStenHist, kWStenCells, kWStenFloodAB, kWStenFloodBA, kWStenApply, kWStenCount,
-                     kWStenGrowInit, kWStenGrowAB, kWStenGrowBA, kWStenAge, kWStenClose, kWStenComp, kWStenPrune, kWStenLuma, kWStenElig, kWStenFringe, kWStenFringeApply, kWTetherInit, kWTetherAB, kWTetherBA, kWTetherFinal, kWTetherPick, kWTetherReach0, kWTetherReachAB, kWTetherReachBA, kWFitSums, kWFitTotal, kWTetherNeed, kWTetherSpan, kWTables };
+                     kWStenGrowInit, kWStenGrowAB, kWStenGrowBA, kWStenAge, kWStenClose, kWStenComp, kWStenPrune, kWStenLuma, kWStenElig, kWStenFringe, kWStenFringeApply, kWTetherInit, kWTetherAB, kWTetherBA, kWTetherFinal, kWTetherPick, kWTetherReach0, kWTetherReachAB, kWTetherReachBA, kWFitSums, kWFitTotal, kWTetherNeed, kWTetherSpan, kWPush, kWTables };
 constexpr UINT kWSrv(UINT table) { return kW + table * kWTableSize; }
 constexpr UINT kWUav(UINT table) { return kW + table * kWTableSize + kWSrvCount; }
 constexpr UINT kHeapSize = kW + kWTables * kWTableSize;
@@ -7275,7 +7566,15 @@ bool Renderer::init(const LUID& adapter_luid, HWND window, std::uint32_t width, 
         for (UINT tb = 0; tb < kWTables; ++tb) {
             device_->CreateShaderResourceView(nullptr, &d, cpu(note_desc(kWSrv(tb) + 19, nullptr)));
             device_->CreateShaderResourceView(nullptr, &d, cpu(note_desc(kWSrv(tb) + 20, nullptr)));
+            d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            device_->CreateShaderResourceView(nullptr, &d, cpu(note_desc(kWSrv(tb) + 24, nullptr)));
+            device_->CreateShaderResourceView(nullptr, &d, cpu(note_desc(kWSrv(tb) + 26, nullptr)));
+            d.Format = DXGI_FORMAT_R32G32_FLOAT;
         }
+        D3D12_SHADER_RESOURCE_VIEW_DESC b{};
+        b.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; b.ViewDimension = D3D12_SRV_DIMENSION_BUFFER; b.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;  // (typed null view: read only once set - see own_warp)
+        b.Buffer.NumElements = 5;
+        for (UINT tb = 0; tb < kWTables; ++tb) device_->CreateShaderResourceView(nullptr, &b, cpu(note_desc(kWSrv(tb) + 25, nullptr)));
     }
     swap_format_ = swapchain_format(game_format);
     if (!create_pipelines(error)) return false;
@@ -7507,7 +7806,7 @@ bool Renderer::create_pipelines(std::string& error) {
         error = "warp root signature"; return false;
     }
     struct { const char* entry; ComPtr<ID3D12PipelineState>* pso; } ws[] = {
-        {"cs_own_warp", &cs_own_warp_}, {"cs_own_warp_reset", &cs_own_warp_reset_}, {"cs_own_warp_lean", &cs_own_warp_lean_}, {"cs_own_warp_seek", &cs_own_warp_seek_}, {"cs_own_warp_args", &cs_own_warp_args_}, {"cs_own_warp_rest", &cs_own_warp_rest_}, {"cs_warp_claims_clear", &cs_warp_claims_clear_}, {"cs_warp_claim", &cs_warp_claim_}, {"cs_warp_beside", &cs_warp_beside_}, {"cs_warp_held", &cs_warp_held_}, {"cs_own_warp_up", &cs_own_warp_up_}, {"cs_gen_depth", &cs_gen_depth_}, {"cs_gen_unui", &cs_gen_unui_}, {"cs_obj_join_init", &cs_obj_join_init_}, {"cs_obj_join", &cs_obj_join_}, {"cs_obj_join_final", &cs_obj_join_final_}, {"cs_still", &cs_still_}, {"cs_hold_fill", &cs_hold_fill_}, {"cs_grow_init", &cs_grow_init_}, {"cs_grow_clear", &cs_grow_clear_}, {"cs_grow", &cs_grow_}, {"cs_grow_final", &cs_grow_final_}, {"cs_share_measure", &cs_share_measure_}, {"cs_share_blur", &cs_share_blur_}, {"cs_share_bins", &cs_share_bins_}, {"cs_share_final", &cs_share_final_}, {"cs_share_up", &cs_share_up_}, {"cs_share_seam", &cs_share_seam_}, {"cs_att_hist", &cs_att_hist_}, {"cs_share_resid", &cs_share_resid_}, {"cs_resid_blur", &cs_resid_blur_}, {"cs_own_up", &cs_own_up_}, {"cs_own_halo_h", &cs_own_halo_h_}, {"cs_own_halo_v", &cs_own_halo_v_}, {"cs_to_prev", &cs_to_prev_}, {"cs_fit_sums", &cs_fit_sums_}, {"cs_fit_total", &cs_fit_total_}, {"cs_tether_init", &cs_tether_init_}, {"cs_tether_step", &cs_tether_step_}, {"cs_tether_fine", &cs_tether_fine_}, {"cs_tether_final", &cs_tether_final_}, {"cs_tether_pick", &cs_tether_pick_}, {"cs_tether_reach0", &cs_tether_reach0_}, {"cs_tether_reach", &cs_tether_reach_}, {"cs_tether_need", &cs_tether_need_}, {"cs_tether_span", &cs_tether_span_},
+        {"cs_own_warp", &cs_own_warp_}, {"cs_own_warp_reset", &cs_own_warp_reset_}, {"cs_own_warp_lean", &cs_own_warp_lean_}, {"cs_own_warp_seek", &cs_own_warp_seek_}, {"cs_own_warp_args", &cs_own_warp_args_}, {"cs_own_warp_rest", &cs_own_warp_rest_}, {"cs_warp_claims_clear", &cs_warp_claims_clear_}, {"cs_warp_claim", &cs_warp_claim_}, {"cs_warp_beside", &cs_warp_beside_}, {"cs_warp_held", &cs_warp_held_}, {"cs_own_warp_up", &cs_own_warp_up_}, {"cs_gen_depth", &cs_gen_depth_}, {"cs_gen_unui", &cs_gen_unui_}, {"cs_obj_join_init", &cs_obj_join_init_}, {"cs_obj_join", &cs_obj_join_}, {"cs_obj_join_final", &cs_obj_join_final_}, {"cs_still", &cs_still_}, {"cs_hold_fill", &cs_hold_fill_}, {"cs_grow_init", &cs_grow_init_}, {"cs_grow_clear", &cs_grow_clear_}, {"cs_grow", &cs_grow_}, {"cs_grow_final", &cs_grow_final_}, {"cs_share_measure", &cs_share_measure_}, {"cs_share_blur", &cs_share_blur_}, {"cs_share_bins", &cs_share_bins_}, {"cs_share_final", &cs_share_final_}, {"cs_share_up", &cs_share_up_}, {"cs_share_seam", &cs_share_seam_}, {"cs_att_hist", &cs_att_hist_}, {"cs_share_resid", &cs_share_resid_}, {"cs_resid_blur", &cs_resid_blur_}, {"cs_own_up", &cs_own_up_}, {"cs_own_halo_h", &cs_own_halo_h_}, {"cs_own_halo_v", &cs_own_halo_v_}, {"cs_to_prev", &cs_to_prev_}, {"cs_fit_sums", &cs_fit_sums_}, {"cs_fit_total", &cs_fit_total_}, {"cs_tether_init", &cs_tether_init_}, {"cs_tether_step", &cs_tether_step_}, {"cs_tether_fine", &cs_tether_fine_}, {"cs_tether_final", &cs_tether_final_}, {"cs_tether_pick", &cs_tether_pick_}, {"cs_tether_reach0", &cs_tether_reach0_}, {"cs_tether_reach", &cs_tether_reach_}, {"cs_tether_need", &cs_tether_need_}, {"cs_tether_span", &cs_tether_span_}, {"cs_pp_init", &cs_pp_init_}, {"cs_pp_down", &cs_pp_down_}, {"cs_pp_up", &cs_pp_up_},
         {"cs_copy4", &cs_copy4_},
         {"cs_sten_clear", &cs_sten_clear_}, {"cs_sten_hist", &cs_sten_hist_}, {"cs_sten_cells", &cs_sten_cells_}, {"cs_sten_flood", &cs_sten_flood_},
         {"cs_sten_apply", &cs_sten_apply_}, {"cs_sten_count", &cs_sten_count_}, {"cs_sten_grow_init", &cs_sten_grow_init_}, {"cs_sten_grow", &cs_sten_grow_}, {"cs_sten_age", &cs_sten_age_}, {"cs_sten_close", &cs_sten_close_}, {"cs_sten_comp_clear", &cs_sten_comp_clear_}, {"cs_sten_comp_count", &cs_sten_comp_count_}, {"cs_sten_comp_max", &cs_sten_comp_max_}, {"cs_sten_prune", &cs_sten_prune_}, {"cs_sten_luma", &cs_sten_luma_}, {"cs_sten_elig", &cs_sten_elig_}, {"cs_sten_fringe", &cs_sten_fringe_}, {"cs_sten_fringe_apply", &cs_sten_fringe_apply_}};
@@ -9449,7 +9748,8 @@ bool Renderer::own_warp(const IngestedSource& src, bool use_ui_tags, bool use_ma
               (remembered ? 64u : 0u) | (stretched ? 128u : 0u) | (soft_edge ? 1024u : 0u) |
               (mask && share_mask ? 16384u : 0u) | (warp_paths_ ? 32768u : 0u);
     float wc[kWConstants] = {};
-    wc[29] = whole_pixels_ ? 4.0f : 0.0f;  // (the "Whole pixels" setting, on top of the claims' kind - see ow_pick, ow_claims_kind)
+    tether_span_bits_ = 0;  // (set with the solve below - see ow_tether_quiet)
+    wc[29] = (whole_pixels_ ? 4.0f : 0.0f) + 8.0f * float(tether_code());  // (the "Whole pixels" setting, on top of the claims' kind - see ow_pick, ow_claims_kind; + 8 x the stretch limit's code, see tether_limit_at)
     // (the characters carried on along their own motion - see ow_own: the cells of the shown frame, this many game frames on)
     // (set_objects_between: back instead - negative; not on one of the game's generated images, which has them at its own moment)
     const float own_frames = objects_between_ ? (generated >= 0 ? 0.0f : -std::clamp(objects_back_, -1.0f, 1.0f)) : warp_ahead_;
@@ -9758,6 +10058,10 @@ bool Renderer::own_warp(const IngestedSource& src, bool use_ui_tags, bool use_ma
         }
         tether_field = kPTetherF;
         set_x_srv(t + 19, tether_field);
+        // (set_tether_dither: the span tiles for the warp's test - see ow_tether_quiet; only where the passes skipped the untorn)
+        tether_span_bits_ = tether_dither_ && quiet > 0.0f && tb <= 31u ? 8192u | (tb << 14) : 0u;
+        if (tether_span_bits_) set_x_srv(t + 20, kPTetherS);
+        wc[29] = (whole_pixels_ ? 4.0f : 0.0f) + 8.0f * float(tether_code());
         stamp(kPassWarpClaim);
     }
     // The two frames blended (set_objects_between 2 - see ow_two_frames): the frame before, where it is whole and the one right
@@ -9818,7 +10122,7 @@ bool Renderer::own_warp(const IngestedSource& src, bool use_ui_tags, bool use_ma
             for (int r = 0; r < 3; ++r)
                 for (int k = 0; k < 3; ++k) h[r * 3 + k] = inv[r * 3 + 0] * ac[0 * 3 + k] + inv[r * 3 + 1] * ac[1 * 3 + k] + inv[r * 3 + 2] * ac[2 * 3 + k];
             for (int i = 0; i < 9; ++i) wc[20 + i] = float(h[i]);
-            wc[29] = (claims_turn_only_ ? 1.0f : 2.0f) + (whole_pixels_ ? 4.0f : 0.0f);
+            wc[29] = (claims_turn_only_ ? 1.0f : 2.0f) + (whole_pixels_ ? 4.0f : 0.0f) + 8.0f * float(tether_code());
             set_x_srv(t + 12, kPWarpClaims);
             c.flags |= 4096u;
             stamp(kPassWarpClaim);
@@ -9910,6 +10214,68 @@ bool Renderer::own_warp(const IngestedSource& src, bool use_ui_tags, bool use_ma
         const bool safe = w_min > 1e-6f + 1e-3f * (s3 + s7 + std::fabs(m[11]) + std::fabs(m[15]));
         if (safe) c.threshold = float(static_cast<std::uint32_t>(c.threshold + 0.5f) | 262144u);
     }
+    // (Feature test "no stretch" - dev/PLAN_fill_visibility.md: the gap's fill and the outline kept, for the final warp's dispatches:
+    // groups_x's high bits - see ow_fill_mode. Fill 4 / 6: the refresh before's output and camera at t24 / t25 while it warped the
+    // same game frame; 5 / 6: the push-pull picture at t26, made once a game frame)
+    if (tether_dither_ && tether_field != kPCount) {
+        c.groups_x = (c.groups_x & 65535u) | (std::uint32_t(tether_fill_) << 16) | (std::uint32_t(tether_outline_) << 20);
+        const UINT wt = kWSrv(kWWarp);
+        set_x_srv(wt + 24, kPDepth, true);
+        set_x_srv(wt + 26, kPDepth, true);
+        float mat[20] = {};
+        const bool steady = tether_fill_ == 4 || tether_fill_ == 6 || tether_fill_ == 7;
+        if (steady && fill_prev_ok_ && !gen && private_[kPFillPrev].texture && private_[kPFillPrev].width == ow && private_[kPFillPrev].height == oh) {
+            // (7, across game frames: this frame's clip -> the kept refresh's camera, from main - set_fill_cross; within a frame as 4)
+            const bool cross = tether_fill_ == 7 && fill_cross_ok_;
+            if (cross || fill_prev_serial_ == shown_serial_) {
+                std::memcpy(mat, cross ? fill_cross_ : fill_prev_mat_, sizeof(fill_prev_mat_));
+                mat[16] = 1.0f;
+                mat[17] = fill_prev_serial_ != shown_serial_ ? 1.0f : 0.0f;
+                transition(private_[kPFillPrev], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                set_x_srv(wt + 24, kPFillPrev);
+            }
+        }
+        if (!fill_mat_buf_) {
+            D3D12_HEAP_PROPERTIES uh{}; uh.Type = D3D12_HEAP_TYPE_UPLOAD;
+            D3D12_RESOURCE_DESC bd{};
+            bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = kRing * 256; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+            bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            if (SUCCEEDED(device_->CreateCommittedResource(&uh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&fill_mat_buf_))))
+                fill_mat_buf_->Map(0, nullptr, reinterpret_cast<void**>(&fill_mat_ptr_));
+        }
+        if (fill_mat_buf_ && fill_mat_ptr_) {
+            const UINT slot = frame_index_ % kRing;
+            std::memcpy(fill_mat_ptr_ + slot * 256, mat, sizeof(mat));
+            D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+            sd.Format = DXGI_FORMAT_UNKNOWN; sd.ViewDimension = D3D12_SRV_DIMENSION_BUFFER; sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            sd.Buffer.FirstElement = slot * 16; sd.Buffer.NumElements = 5; sd.Buffer.StructureByteStride = 16;
+            device_->CreateShaderResourceView(fill_mat_buf_.Get(), &sd, cpu(note_desc(wt + 25, fill_mat_buf_.Get())));
+        }
+        if (tether_fill_ >= 5) {
+            const UINT pw = std::max(1u, ow / 4), ph = std::max(1u, oh / 4);  // (a quarter of the output: a smooth fill)
+            bool ok = true;
+            for (int k = 0; k < 6 && ok; ++k)
+                ok = ensure_private(static_cast<PrivateId>(kPPush0 + k), std::max(1u, pw >> k), std::max(1u, ph >> k), DXGI_FORMAT_R16G16B16A16_FLOAT);
+            if (ok && (push_serial_ != shown_serial_ || !push_valid_)) {
+                push_serial_ = shown_serial_; push_valid_ = true;
+                const auto bound = warp_srv_;
+                for (UINT i = 0; i < kWSrvCount; ++i) set_x_srv(kWSrv(kWPush) + i, bound[i].first, bound[i].second);
+                auto level = [&](int k) { return static_cast<PrivateId>(kPPush0 + k); };
+                auto run = [&](ID3D12PipelineState* pso, int dst, int src) {
+                    if (src >= 0) { transition(private_[level(src)], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); set_x_srv(kWSrv(kWPush) + 24, level(src)); }
+                    transition(private_[level(dst)], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    set_x_uav(kWUav(kWPush) + 0, level(dst)); set_x_uav(kWUav(kWPush) + 1, level(dst));
+                    const auto& d = private_[level(dst)];
+                    w_dispatch(pso, &c, wc, kWPush, (d.width + 7) / 8, (d.height + 7) / 8);
+                };
+                run(cs_pp_init_.Get(), 0, -1);
+                for (int k = 1; k < 6; ++k) run(cs_pp_down_.Get(), k, k - 1);
+                for (int k = 5; k >= 1; --k) run(cs_pp_up_.Get(), k - 1, k);
+                transition(private_[kPPush0], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            }
+            if (ok) set_x_srv(wt + 26, kPPush0);
+        }
+    }
     if (((c.flags & 4096) || seek) && warp_blocks_ && ensure_warp_list(ow, oh)) {
         D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
         raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; raw.Format = DXGI_FORMAT_R32_TYPELESS; raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
@@ -9944,6 +10310,20 @@ bool Renderer::own_warp(const IngestedSource& src, bool use_ui_tags, bool use_ma
         set_x_uav(kWUav(kWWarpUp) + 0, kPOutput); set_x_uav(kWUav(kWWarpUp) + 1, kPOutput);
         transition(private_[kPOutput], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         w_dispatch(cs_own_warp_up_.Get(), &c, wc, kWWarpUp, (ow + 7) / 8, (oh + 7) / 8);
+    }
+    // (the steady fill - fill 4 / 6: this refresh's output and camera for the next one's - see ow_steady)
+    fill_prev_ok_ = false;
+    if (tether_dither_ && tether_field != kPCount && (tether_fill_ == 4 || tether_fill_ == 6 || tether_fill_ == 7) && !in_paths_ && !gen && !low) {
+        auto& o = private_[kPOutput];
+        if (ensure_private(kPFillPrev, o.width, o.height, o.format)) {
+            transition(o, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            transition(private_[kPFillPrev], D3D12_RESOURCE_STATE_COPY_DEST);
+            list_->CopyResource(private_[kPFillPrev].texture.Get(), o.texture.Get());
+            transition(private_[kPFillPrev], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            std::memcpy(fill_prev_mat_, c.clip_to_prev, sizeof(fill_prev_mat_));
+            fill_prev_serial_ = shown_serial_;
+            fill_prev_ok_ = true;
+        }
     }
     stamp(kPassWarpRest);
     return true;
@@ -10560,7 +10940,7 @@ bool Renderer::ensure_private(PrivateId id, std::uint32_t w, std::uint32_t h, DX
     return true;
 }
 
-static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Gen0", "Gen1", "Gen2", "GenZ0", "GenZ1", "GenZ2", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "Mem0", "Mem1", "MemZ0", "MemZ1", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "RetA", "RetB", "RetLayer", "HudLearned", "HudTiles", "WarpClaims", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "RetDirtyA", "RetDirtyB", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareResid", "OwnMove", "Paths", "ShareSeam", "AttHist", "MemVis", "UiTiles", "WarpBeside", "WarpHeld", "LowScene", "MaskRaw", "MemF0", "MemF1", "MemFZ0", "MemFZ1", "GunMove", "MemRatio", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "MemMask", "ShareSm", "ShareSmA", "RecOut", "TetherA", "TetherB", "TetherT", "TetherF", "TetherP", "GunFlag", "OwnT", "ToPrev", "PrevCol", "PrevTo", "FitPart", "Fit", "TetherRA", "TetherRB", "OwnTiles", "TetherN", "TetherS", "ProbeFoot", "LayerPrev"};
+static const char* const kPrivNames[] = {"Backbuffer", "Hudless", "Ui", "Depth", "Motion", "ZeroUi", "Output", "Object", "ObjKindA", "ObjKindB", "Gen0", "Gen1", "Gen2", "GenZ0", "GenZ1", "GenZ2", "Previous", "HudScore", "Mask", "Scene", "Attached", "World", "Fill", "Mem0", "Mem1", "MemZ0", "MemZ1", "RampRows", "Ramp", "WarpMask", "HudKind", "StashColor", "StashDepth", "StashMotion", "StashHudless", "Stash2Color", "Stash2Hudless", "Stash2Depth", "Stash2Motion", "LumaA", "LumaB", "Feat", "FlowA", "FlowB", "RetCells", "RetEncl", "RetA", "RetB", "RetLayer", "HudLearned", "HudTiles", "WarpClaims", "Still", "GrowA", "GrowB", "Probe", "ProbeTilesA", "ProbeTilesB", "ShareA", "ShareB", "ShareT", "Share", "RetDirtyA", "RetDirtyB", "ShareT2", "ShareHalf", "RecColour", "RecUi", "ShareResid", "OwnMove", "Paths", "ShareSeam", "AttHist", "MemVis", "UiTiles", "WarpBeside", "WarpHeld", "LowScene", "MaskRaw", "MemF0", "MemF1", "MemFZ0", "MemFZ1", "GunMove", "MemRatio", "MotionProbe", "MotionGame", "Stencil", "StenCellsA", "StenCellsB", "StenMask", "StenGrowA", "StenGrowB", "StenAge", "StenLumaA", "StenLumaB", "StenElig", "StenFringeA", "StenFringeB", "DepthVA", "DepthVB", "MemMask", "ShareSm", "ShareSmA", "RecOut", "TetherA", "TetherB", "TetherT", "TetherF", "TetherP", "GunFlag", "OwnT", "ToPrev", "PrevCol", "PrevTo", "FitPart", "Fit", "TetherRA", "TetherRB", "OwnTiles", "TetherN", "TetherS", "ProbeFoot", "LayerPrev", "FillPrev", "Push0", "Push1", "Push2", "Push3", "Push4", "Push5"};
 
 UINT Renderer::note_desc(UINT index, ID3D12Resource* r) {
     if (seam_audit_) desc_res_[index] = r;

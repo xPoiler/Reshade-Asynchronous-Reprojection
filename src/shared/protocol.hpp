@@ -196,7 +196,14 @@ enum DevFeature : std::uint32_t {
     // (a category - set: off) fewer interruptions of the game, 2026-11-21: a refresh with nothing new sends nothing to the GPU, a
     // game frame's analysis and HUD/mask/memory go as one intake piece (Renderer::set_quiet_skips, set_one_piece); off: as before
     kDevFewerSubmits = 2048u,
+    // (a category since 2026-11-29, the user's verdict "dramatically better" in every game tested - set: off, stretched as before;
+    // was a variant 2026-11-28) the continuous warp's field decides what holds, but nothing is shown stretched: what the field
+    // dragged is shown where its own motion lands it, the gaps filled steady from behind (Renderer::set_tether_dither)
+    kDevTetherDither = 4096u,
 };
+// (the no-stretch test's picks, in dev_features_off's high bits - 0: the default / the env's. Fill bits 16-19: 1 + the fill 0-7
+// (Renderer::set_tether_fill); outline bits 20-22: 1 + the outline 0-3 (set_tether_outline). dev/PLAN_fill_visibility.md)
+constexpr std::uint32_t kDevFillShift = 16u, kDevOutlineShift = 20u, kDevPicks = 0x7F0000u;
 inline bool dev_off(const Settings& s, std::uint32_t bit) { return (s.dev_features_off & bit) != 0; }
 // (the add-on's HUD capture - the game's HUD layers and HUD learning - as the feature test leaves it)
 inline bool hud_layers_on(const Settings& s) { return s.game_hud_layers != 0 && !dev_off(s, kDevHud); }

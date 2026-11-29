@@ -37,6 +37,14 @@ inline constexpr DevKey kDevKeys[] = {
     // the synthetic scenes without game vectors (orbit_est, 30 fps: a pillar's edge ~25 px off). Both still need "Progressive work" ticked)
     {"FieldBlocksBySpeed", "FW_TETHER_SPEED", L"FW_TETHER_SPEED", '1', true},
     {"FlowLight", "FW_FLOW_LIGHT", L"FW_FLOW_LIGHT", '1', false},
+    // (2026-11-27, dev/PLAN_tether_band.md: the continuous warp's stretch limit in quarter px a px - 2 = 0.5, the default, through
+    // the run-time path - and the band's width cap in 16 px at 1080p; unset: as always)
+    {"TetherLimit", "FW_TETHER_L", L"FW_TETHER_L", '9', false},
+    {"TetherWidth", "FW_TETHER_W", L"FW_TETHER_W", '9', false},
+    {"TetherDetail", "FW_TETHER_D", L"FW_TETHER_D", '9', false},
+    // (2026-11-28, dev/PLAN_fill_visibility.md: the no-stretch test's gap fill 0-7 and outline 0-3 - the Feature test panel picks over them)
+    {"TetherFill", "FW_TETHER_FILL", L"FW_TETHER_FILL", '8', true},
+    {"TetherOutline", "FW_TETHER_OUTLINE", L"FW_TETHER_OUTLINE", '3', true},  // (flat areas' limit up to 1 + n times)
     // (2026-11-25, dev/PLAN_exact_camera_motion.md step 1: with XPAR's own motion estimate and the game's camera found, the scenery's
     // motion from that camera and depth - the estimate kept where it is 2 render px or more off it. On by default since 2026-11-25 (fine in
     // EDF6): CameraScenery=0 turns it off)

@@ -802,6 +802,9 @@ struct MemoryGuard {
 bool g_tether_env = true;          // (ContinuousWarp as the game's ini has it: the field is off only while the test switches it off)
 bool g_speed_env = true;           // (FieldBlocksBySpeed, on unless =0 - FW_TETHER_SPEED)
 bool g_flow_light_env = false;     // (FlowLight, off unless =1 - FW_FLOW_LIGHT: it moved edges in scenes without game vectors)
+// (the no-stretch fill / outline unless the panel picks one - FW_TETHER_FILL, FW_TETHER_OUTLINE; defaults since 2026-11-29:
+// fill 7 steady across game frames, outline 1 px movers only)
+int g_fill_env = 7, g_outline_env = 3;
 std::uint32_t g_features_off = 0;  // (the categories off as last applied)
 std::uint32_t g_features_before = 0;
 bool g_feature_flush = false;      // (a change: the GPU lines now, for the time before it)
@@ -810,14 +813,18 @@ std::string feature_names(std::uint32_t off) {
                                         "movement between frames", "dithered edges", "passes limited to where they matter",
                                         "field solve near steps only (8 x 2, 4 x 3)", "blend only near movers",
                                         "field solve steps per area", "progressive work (2026-11-20)",
-                                        "fewer interruptions of the game (2026-11-21)"};
-    if (!(off & 4095u)) return "everything on, as shipped";
+                                        "fewer interruptions of the game (2026-11-21)",
+                                        "continuous warp: no stretch (gaps filled)"};
+    std::string picks;
+    if (const std::uint32_t f = (off >> kDevFillShift) & 15u) picks += " | gap fill " + std::to_string(f - 1);
+    if (const std::uint32_t o = (off >> kDevOutlineShift) & 7u) picks += o == 1 ? " | outline 2 px" : o == 2 ? " | outline 1 px" : o == 3 ? " | no outline" : " | outline 1 px, movers only";
+    if (!(off & 8191u)) return "everything on, as shipped" + picks;
     std::string out;
-    for (const int i : {0, 1, 2, 3, 4, 5, 6, 8, 10, 11})  // (categories: off when set)
+    for (const int i : {0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 12})  // (categories: off when set)
         if (off & (1u << i)) { out += out.empty() ? "off: " : ", "; out += names[i]; }
     for (const int i : {7, 9})  // (variants: on when set)
         if (off & (1u << i)) { out += out.empty() ? "variant: " : (out.find("variant") == std::string::npos ? " | variant: " : ", "); out += names[i]; }
-    return out;
+    return out + picks;
 }
 void apply_feature_test(Settings& s, Renderer& renderer) {
     // (development, FW_DEV_OFF=<DevFeature bits>: categories off from the start without the panel - the test game's batches)
@@ -828,7 +835,7 @@ void apply_feature_test(Settings& s, Renderer& renderer) {
         return v;
     }();
     s.dev_features_off |= env_off;
-    const std::uint32_t off = s.dev_features_off & 4095u;
+    const std::uint32_t off = s.dev_features_off & (8191u | kDevPicks);
     if (off & kDevCarried) { s.keep_attached = 0; s.follow_share = 0; s.hold_characters = 0; s.hold_reticles = 0; }
     if (off & kDevHud) { s.no_warp_mask = 0; s.use_ui_tags = 0; s.game_hud_layers = 0; s.hud_learn = 0; s.hud_fill = 0; }
     if (off & kDevMemory) s.background_memory = 0;
@@ -847,6 +854,10 @@ void apply_feature_test(Settings& s, Renderer& renderer) {
     renderer.set_one_piece(!(off & kDevFewerSubmits));
     renderer.set_blend_near_movers(!(off & kDevBlendNear));
     renderer.set_tether_adaptive((off & kDevAdaptSolve) != 0);
+    renderer.set_tether_dither(!(off & kDevTetherDither));  // (on by default since 2026-11-29)
+    const std::uint32_t fill_pick = (off >> kDevFillShift) & 15u, outline_pick = (off >> kDevOutlineShift) & 7u;
+    renderer.set_tether_fill(fill_pick ? int(fill_pick) - 1 : g_fill_env);
+    renderer.set_tether_outline(outline_pick ? int(outline_pick) - 1 : g_outline_env);
     if (off == g_features_off) return;
     const std::uint32_t now_off = off & ~g_features_off;
     if (now_off & kDevMemory) renderer.release_memory();          // (made again once it is used again)
@@ -1199,6 +1210,27 @@ void render_thread() {
           logf(off ? "continuous warp off: the character/weapon held the old way (ContinuousWarp=0)" : "continuous warp: nothing held but the HUD, no gaps"); }
         { wchar_t v[4]{}; g_speed_env = !(GetEnvironmentVariableW(L"FW_TETHER_SPEED", v, 4) && v[0] == L'0'); renderer.set_tether_by_speed(g_speed_env);
           if (!g_speed_env) logf("the continuous warp's blocks by the render size alone, not by the picture's speed (development: FieldBlocksBySpeed=0)"); }
+        {  // (development, TetherLimit / TetherWidth - FW_TETHER_L / FW_TETHER_W, a digit each: see Renderer::set_tether_limit)
+            wchar_t l[4]{}, w[4]{}, dt[4]{};
+            const int lq = GetEnvironmentVariableW(L"FW_TETHER_L", l, 4) && l[0] >= L'1' && l[0] <= L'9' ? int(l[0] - L'0') : 0;
+            const int wq = GetEnvironmentVariableW(L"FW_TETHER_W", w, 4) && w[0] >= L'1' && w[0] <= L'9' ? int(w[0] - L'0') : 0;
+            const int dq = GetEnvironmentVariableW(L"FW_TETHER_D", dt, 4) && dt[0] >= L'1' && dt[0] <= L'9' ? int(dt[0] - L'0') : 0;
+            renderer.set_tether_limit(lq, wq, dq);
+            wchar_t tf[4]{};  // (FW_TETHER_FILL=0..6: the no-stretch test's gap fill unless the panel picks one - see Renderer::set_tether_fill)
+            if (GetEnvironmentVariableW(L"FW_TETHER_FILL", tf, 4) && tf[0] >= L'0' && tf[0] <= L'8') {
+                g_fill_env = int(tf[0] - L'0');
+                renderer.set_tether_fill(g_fill_env);
+                logf("the no-stretch test's gap fill %d (development: FW_TETHER_FILL)", g_fill_env);
+            }
+            wchar_t to[4]{};  // (FW_TETHER_OUTLINE=0..3: the outline it keeps - see Renderer::set_tether_outline)
+            if (GetEnvironmentVariableW(L"FW_TETHER_OUTLINE", to, 4) && to[0] >= L'0' && to[0] <= L'3') {
+                g_outline_env = int(to[0] - L'0');
+                renderer.set_tether_outline(g_outline_env);
+                logf("the no-stretch test's outline %d (development: FW_TETHER_OUTLINE)", g_outline_env);
+            }
+            if (lq || wq || dq) logf("the continuous warp's stretch limit %.2f px a px, band width cap %d px at 1080p, flat areas up to %dx (development: TetherLimit=%d, TetherWidth=%d, TetherDetail=%d)",
+                               lq ? 0.25 * lq : 0.5, wq * 16, 1 + dq, lq, wq, dq);
+        }
         g_flow_light_env = env_on(L"FW_FLOW_LIGHT");
         renderer.set_flow_light(g_flow_light_env);
         if (g_flow_light_env) logf("XPAR's own motion estimate with fewer refinements (development: FlowLight)");
@@ -2961,9 +2993,20 @@ void render_thread() {
                 if (objects_between && generated < 0 && held_back > 0 && renderer.objects_ready()) unmoved = false;
                 renderer.set_edge_dither(settings.edge_fill == 2);
                 renderer.set_whole_pixels(settings.whole_pixels != 0);
+                // (the no-stretch test's fill 7 - dev/PLAN_fill_visibility.md part 5: the shown frame's clip -> the camera of the last
+                // refresh the warp drew, for its gap fills carried across game frames)
+                static decltype(p.camera) fill_cam{};
+                static bool fill_cam_ok = false;
+                if (fill_cam_ok && generated < 0 && !settings.invert_warp) {
+                    const Mat4 cross = clip_source_to_target(projection, view_matrix(source_basis, origin, z_sign), view_matrix(fill_cam, origin, z_sign));
+                    renderer.set_fill_cross(cross.data());
+                } else {
+                    renderer.set_fill_cross(nullptr);
+                }
                 warped = unmoved || renderer.own_warp(source, settings.use_ui_tags != 0, inputs.no_warp_mask != nullptr, m.data(), inputs.depth_inverted,
                                                      settings.background_memory != 0, generated,
                                                      settings.edge_fill == 1, input_part ? m_input.data() : nullptr);
+                if (!unmoved && warped) { fill_cam = p.camera; fill_cam_ok = generated < 0; }
                 // Sequence recording: the first refresh drawn for each game frame shown, as drawn - and its warp's inputs, for
                 // seq_replay FW_MATCH to draw it again from the clip (see Renderer::record_output)
                 static std::uint64_t recorded_shown = 0, crop_serial = 0, crop_source = 0;
